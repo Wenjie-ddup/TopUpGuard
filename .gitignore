@@ -1,0 +1,13 @@
+bin/
+obj/
+[Bb]in/
+[Oo]bj/
+artifacts/
+.vs/
+.superpowers/
+docs/superpowers/
+TestResults/
+dist-release/
+*.user
+*.suo
+/flag*.png
