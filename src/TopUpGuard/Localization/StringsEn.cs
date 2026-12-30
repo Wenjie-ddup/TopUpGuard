@@ -143,6 +143,8 @@ namespace TopUpGuard.Localization
             ["ErrorRequiresElevation"] = "Administrator privileges required: right-click the tray icon and choose Restart as administrator",
             ["ErrorAlreadyAdminWriteRejected"] = "Already running as administrator, but firmware/BIOS still rejected the write (password or policy restriction)",
             ["ErrorInvalidRangeOrder"] = "Start charge percent must be lower than stop charge percent",
+            ["ErrorBiosWriteFailedFormat"] = "BIOS charge setting write failed (code {0})",
+            ["ErrorUnsupportedTarget"] = "The charge protection target is not supported or out of range",
             ["ErrorInitBatteryComponentFormat"] = "Failed to initialize battery management component:\n{0}",
             ["ErrorFatalExitFormat"] = "TopUpGuard encountered an error and exited:\n{0}",
             ["TopUpCta"] = "Top Up to 100%",

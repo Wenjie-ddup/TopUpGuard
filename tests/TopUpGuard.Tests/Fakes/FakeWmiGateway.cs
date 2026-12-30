@@ -40,9 +40,19 @@ namespace TopUpGuard.Tests.Fakes
 
         public void SetRows(string ns, string cls, params Dictionary<string, object>[] rows)
         {
-            Tables[TableKey(ns, cls)] = rows != null
-                ? new List<Dictionary<string, object>>(rows)
-                : new List<Dictionary<string, object>>();
+            var list = new List<Dictionary<string, object>>();
+            if (rows != null)
+            {
+                foreach (var row in rows)
+                {
+                    if (row != null)
+                    {
+                        list.Add(new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase));
+                    }
+                }
+            }
+
+            Tables[TableKey(ns, cls)] = list;
         }
 
         public void AddRow(string ns, string cls, Dictionary<string, object> row)
@@ -59,7 +69,7 @@ namespace TopUpGuard.Tests.Fakes
                 Tables[key] = list;
             }
 
-            list.Add(row);
+            list.Add(new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase));
         }
 
         public void SetMethods(string ns, string cls, params string[] methods)

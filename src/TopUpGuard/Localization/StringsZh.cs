@@ -143,6 +143,8 @@ namespace TopUpGuard.Localization
             ["ErrorRequiresElevation"] = "需要管理员权限：右键托盘图标选择「以管理员身份重启」",
             ["ErrorAlreadyAdminWriteRejected"] = "已处于管理员权限但固件/BIOS 仍拒绝写入（可能受密码或策略限制）",
             ["ErrorInvalidRangeOrder"] = "起充百分比需低于停充百分比",
+            ["ErrorBiosWriteFailedFormat"] = "BIOS 充电设置写入失败（代码 {0}）",
+            ["ErrorUnsupportedTarget"] = "当前充电保护目标不受支持或超出允许范围",
             ["ErrorInitBatteryComponentFormat"] = "未能初始化电池管理组件：\n{0}",
             ["ErrorFatalExitFormat"] = "TopUpGuard 发生错误已退出：\n{0}",
             ["TopUpCta"] = "一键充满到 100%",
