@@ -71,7 +71,7 @@ Quality gates expected on every PR:
 
 ## 4. `IChargeControlProvider` Contract and Semantics (Single Source of Truth)
 
-Read `src/TopUpGuard/Control/IChargeControlProvider.cs` for the exact 13 members:
+Read `src/TopUpGuard/Control/IChargeControlProvider.cs` for the exact 14 members:
 
 ```csharp
 string VendorKey { get; }
@@ -100,7 +100,7 @@ ApplyResult ApplyTarget(ProtectionTarget target, TimeSpan verifyTimeout);
    - contains `"hp"`, `"hewlett-packard"`, or `"hp inc"` → `"hp"`
    - contains `"asus"` → `"asus"`
    - otherwise `null`
-2. If `brand != null`, it finds the first non-fallback candidate in the pool whose `VendorKey` equals `brand` (case-insensitive), and selects it **only if** `candidate.TryProbe(out _) && candidate.IsControlAvailable` both return `true` (probe exceptions are caught and ignored → falls through to fallback). Otherwise it returns the candidate with `VendorKey == "fallback"` (or constructs a `FallbackChargeProvider`).
+2. If `brand != null`, it finds the first non-fallback candidate in the pool whose `VendorKey` equals `brand` (case-insensitive), and selects it **whenever `candidate.TryProbe(out _)` returns `true` — regardless of `candidate.IsControlAvailable`** (probe exceptions are caught and ignored → falls through to fallback). Only when `TryProbe` returns `false`/throws or the manufacturer does not match a supported brand does it return the candidate with `VendorKey == "fallback"` (or constructs a `FallbackChargeProvider`). A selected brand candidate with `IsControlAvailable == false` renders the **brand read-only card** (showing `GetUnavailableReasonText()` and a badge per `SupportLevel`, with tray dynamic items suppressed and `PolicyEngine` returning `"read-only"` with zero writes) — it never writes hardware. `IsControlAvailable` is the sole control/read-only gate.
 
 So adding a new brand (say vendor key `"example"`) requires **all three** wiring changes:
 - Add `src/TopUpGuard/Providers/Example/ExampleChargeProvider.cs` with `VendorKey` returning `"example"` consistently (use a short lowercase vendor key — do not reuse an existing one).
@@ -155,7 +155,7 @@ Stick to the three existing `Kind` strings (case-insensitive comparisons in prov
 ### `IsControlAvailable` is the single source of truth for writability
 
 - `IsControlAvailable` must be `false` **until `TryProbe` succeeds and real usable capabilities are found** (Dell/HP track `_probed`; ASUS uses `_probed`; Lenovo uses `_probedAvailable` plus supported-mode checks).
-- Every `GetLimitOptions()` should return an empty list when `!IsControlAvailable` (ASUS gates via `_probed` implicitly through `TryProbe` + registry check, HP/Dell check `if (!IsControlAvailable) return list;`). `IsSupportedTarget(...)` and `ApplyTarget(...)` must return `false` / refuse when `!IsControlAvailable`.
+- `GetLimitOptions()` behavior when `!IsControlAvailable` differs by provider today: HP/Dell return an empty list (`if (!IsControlAvailable) return list;`), whereas **ASUS `GetLimitOptions()` does NOT gate on `_probed` or `IsControlAvailable` and always returns its 4 preset options**. Therefore callers, UI, tray, and policy must always gate on `IsControlAvailable` (never on non-empty `GetLimitOptions()` alone). HP/Dell `IsSupportedTarget(...)` and `ApplyTarget(...)` refuse when `!IsControlAvailable`; for ASUS, UI (`ModeSelectionEnabled`/pills disabled), tray (`SyncDynamicOptionItems` suppresses dynamic items), `PolicyEngine` (`read-only` branch), and `BatteryCoordinator.ApplyDecisionLocked` all block writes when `!IsControlAvailable`.
 - Background safety: `PolicyEngine.OnStartup` and `OnTick` return `"read-only"` with `Target = null` whenever `!provider.IsControlAvailable`, and `IsManualWriteBlocked` is `!provider.IsControlAvailable || snapshot.BlockWritesForUnknownState`. Never rely on UI hiding buttons alone — `ApplyTarget` itself must refuse unsupported/unavailable targets before touching WMI.
 
 ### `TryProbe` must be read-only (zero writes)
@@ -291,7 +291,7 @@ Write tests covering at least these cases (follow existing `*ChargeProviderTests
    - Unparseable/negative/out-of-range readback → does not throw, preserves `Percent`/`IsAcOnline`, expected `CurrentTarget` (null vs last-written cache) and `ReadbackReliability` values, and expected `BlockWritesForUnknownState` flag.
    - Policy-level tests (`FakeProvider` with `Snapshot.CurrentTarget = null`, `BlockWritesForUnknownState = false`): manual write allowed, non-session auto guard does not write, active session timeout still restores.
 6. **`ProviderRegistry` selection tests:**
-   - With `FakeWmiGateway` `Manufacturer` set to your brand, `Select` returns your provider when probe available; returns `Fallback` when probe fails or control unavailable; unknown manufacturer returns `Fallback` (pass `candidates` parameter of `ProviderRegistry.Select` to test with your fake-backed candidate plus `FallbackChargeProvider` without touching real hardware).
+   - With `FakeWmiGateway` `Manufacturer` set to your brand, `Select` returns your provider when `TryProbe` succeeds (even if `IsControlAvailable` is `false` — brand read-only card); returns `Fallback` when `TryProbe` fails/throws or brand does not match; unknown manufacturer returns `Fallback` (pass `candidates` parameter of `ProviderRegistry.Select` to test with your fake-backed candidate plus `FallbackChargeProvider` without touching real hardware).
 
 ### Test isolation red lines in unit tests
 
@@ -352,11 +352,11 @@ To propose promoting a model (or a brand-level change if maintainers decide afte
 
   要求 Release 构建 **0 警告 0 错误**，所有测试在 `x64` 测试宿主下通过。PR 分支用 `feat/xxx`、`fix/xxx`、`docs/xxx`，提交小而专注（`feat:`/`fix:`/`docs:` 前缀），不需要 DCO/CLA，贡献即按 MIT 许可。
 
-- **新增品牌 Provider 步骤**：在 `src/TopUpGuard/Providers/<品牌>/` 新建 `<Brand>ChargeProvider`（命名空间 `TopUpGuard.Providers.<品牌>`），通过构造函数注入 `IWmiGateway`（默认 `new SystemManagementWmiGateway()`）和 `ILocalizer`（默认 `new Localizer("auto")`）。在 `ProviderRegistry.CreateDefaultCandidates` 注册实例，并在 `ProviderRegistry.MatchBrandVendorKey`（当前为 `private`）中把 `Win32_ComputerSystem.Manufacturer` 关键字映射到你的 `VendorKey`（小写短名，且不能为 `fallback`）。`ProviderRegistry.Select` 只有在 `TryProbe` 返回 true **且** `IsControlAvailable == true` 时才选用该品牌 Provider，否则回退只读 `Fallback`。
+- **新增品牌 Provider 步骤**：在 `src/TopUpGuard/Providers/<品牌>/` 新建 `<Brand>ChargeProvider`（命名空间 `TopUpGuard.Providers.<品牌>`），通过构造函数注入 `IWmiGateway`（默认 `new SystemManagementWmiGateway()`）和 `ILocalizer`（默认 `new Localizer("auto")`）。在 `ProviderRegistry.CreateDefaultCandidates` 注册实例，并在 `ProviderRegistry.MatchBrandVendorKey`（当前为 `private`）中把 `Win32_ComputerSystem.Manufacturer` 关键字映射到你的 `VendorKey`（小写短名，且不能为 `fallback`）。`ProviderRegistry.Select` 在品牌匹配且 `TryProbe` 返回 true 时即选用该品牌 Provider（**不要求** `IsControlAvailable == true`；`IsControlAvailable == false` 时展示该品牌只读状态卡，显示 `GetUnavailableReasonText()` 与按 `SupportLevel` 决定的徽标，绝不写硬件），仅当 `TryProbe` 失败/抛异常或品牌不匹配时才回退只读 `Fallback`；`IsControlAvailable` 是唯一控制/只读门控。
 
 - **Provider 契约要点**：
   - `TryProbe` **只读零写入**，探测失败返回 `false` 并给出本地化原因，清掉 `_probed`。
-  - `IsControlAvailable` 是控制能力唯一事实来源；不可用时 `GetLimitOptions()` 返回空、`IsSupportedTarget` 返回 false、`ApplyTarget` 拒绝写入。
+  - `IsControlAvailable` 是控制/可写能力唯一事实来源；`false` 时 UI 展示只读状态、托盘抑制动态档位项、`PolicyEngine`/`BatteryCoordinator` 拦截一切写入。注意 HP/Dell 的 `GetLimitOptions()` 在不可用时返回空、`IsSupportedTarget`/`ApplyTarget` 拒绝执行，而 ASUS `GetLimitOptions()` 当前不做 `_probed` 门控（始终返回 4 个预设项），因此严禁只靠 `GetLimitOptions()` 是否为空判断可写性。
   - `RegionId` 必须非空且不重复。`VendorModes`/`OptionPills` 可用任意稳定唯一 ID（点击按 `RegionId` 精确匹配 `Options`）；**`ChargeRange` 只能使用 `DashboardLayout.ChargeRangeSlotRects` 内预定义的槽位 ID**（`range-standard`、`stop-60..90`、`start-40..60`），其中 `start-`/`stop-` 前缀走 `TryBuildRangeTarget` 合并区间并校验 `start < stop`。
   - `Kind` 只用 `mode`（带 `OptionId`）、`stop`（带 `StopPercent`）、`range`（带 `StartPercent` + `StopPercent`）。`GetFullChargeTarget()` 不支持满充时返回 `null`（禁止临时充满会话）。
   - 写入被接受但需重启生效返回 `ApplyStatus.PendingReboot`（协调器提交状态、不进失败冷却、提示 `BIOS 已接受设置，将在下次重启后完全生效`）；缓存回读置 `IsReadbackCacheOnly = true` 且 `ReadbackReliability = CacheOnlyReadback`（追加 `（回读为缓存值，请观察实际充电确认）` 后缀）。

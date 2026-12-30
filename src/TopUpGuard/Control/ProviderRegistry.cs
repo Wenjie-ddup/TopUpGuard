@@ -47,7 +47,7 @@ namespace TopUpGuard.Control
                 {
                     try
                     {
-                        if (candidate.TryProbe(out _) && candidate.IsControlAvailable)
+                        if (candidate.TryProbe(out _))
                         {
                             return candidate;
                         }

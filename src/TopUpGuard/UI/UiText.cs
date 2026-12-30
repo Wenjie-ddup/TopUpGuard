@@ -25,6 +25,13 @@ namespace TopUpGuard.UI
             return ChargeMode.Unknown;
         }
 
+        public static bool IsLenovoModeOptionId(string optionId)
+        {
+            return string.Equals(optionId, "Storage", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(optionId, "Normal", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(optionId, "Quick", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static string ModeDisplayName(ChargeMode mode, ILocalizer localizer = null)
         {
             var l = localizer ?? new Localizer("zh-CN");
@@ -135,10 +142,11 @@ namespace TopUpGuard.UI
             else
             {
                 var currentTarget = snapshot.CurrentTarget;
-                var isRangeOrStop = currentTarget != null
+                var useTargetDescription = currentTarget != null
                     && (string.Equals(currentTarget.Kind, "range", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(currentTarget.Kind, "stop", StringComparison.OrdinalIgnoreCase));
-                text = l.T("BatteryCareLabel") + " " + percent + "% · " + (isRangeOrStop ? DescribeTarget(currentTarget, l) : ModeDisplayName(LegacyModeOf(snapshot), l));
+                        || string.Equals(currentTarget.Kind, "stop", StringComparison.OrdinalIgnoreCase)
+                        || (string.Equals(currentTarget.Kind, "mode", StringComparison.OrdinalIgnoreCase) && !IsLenovoModeOptionId(currentTarget.OptionId)));
+                text = l.T("BatteryCareLabel") + " " + percent + "% · " + (useTargetDescription ? DescribeTarget(currentTarget, l) : ModeDisplayName(LegacyModeOf(snapshot), l));
             }
 
             return text.Length <= 63 ? text : text.Substring(0, 63);

@@ -42,6 +42,7 @@ namespace TopUpGuard.UI
         public bool IsControlAvailable { get; set; } = true;
         public IReadOnlyList<LimitOption> Options { get; set; }
         public bool FullChargeTargetAvailable { get; set; }
+        public ProtectionTarget FullChargeTarget { get; set; }
         public string CardHintText { get; set; }
         public string UnavailableReason { get; set; }
         public ILocalizer Localizer { get; set; }
@@ -321,7 +322,7 @@ namespace TopUpGuard.UI
             {
                 PercentText = snap.Percent.HasValue ? snap.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--",
                 Accent = ResolveAccent(input, state, snap, currentMode, active),
-                BadgeText = ResolveBadge(currentMode, active, l),
+                BadgeText = ResolveBadge(input, currentMode, active, l),
                 ModeTitleText = BuildModeTitle(input, snap, currentMode, active, l),
                 PowerStatusText = BuildPowerStatus(snap, l),
                 HealthLabel = l.T("HealthLabel"),
@@ -470,7 +471,17 @@ namespace TopUpGuard.UI
 
         private static void ApplyStatus(DashboardViewModel vm, DashboardInputs input, ILocalizer l)
         {
-            if (input.IsInCooldown)
+            var isElevationFailure = !string.IsNullOrWhiteSpace(input.LastError)
+                && !string.IsNullOrEmpty(input.StatusNotice)
+                && (string.Equals(input.StatusNotice, l.T("ErrorRequiresElevation"), StringComparison.Ordinal)
+                    || string.Equals(input.StatusNotice, l.T("ErrorAlreadyAdminWriteRejected"), StringComparison.Ordinal));
+
+            if (isElevationFailure)
+            {
+                vm.StatusTone = AccentTone.Coral;
+                vm.StatusText = input.StatusNotice;
+            }
+            else if (input.IsInCooldown)
             {
                 vm.StatusTone = AccentTone.Amber;
                 vm.StatusText = l.T("StatusCooldown");
@@ -520,9 +531,26 @@ namespace TopUpGuard.UI
             }
         }
 
-        private static string ResolveBadge(ChargeMode mode, bool active, ILocalizer l)
+        private static string ResolveBadge(DashboardInputs input, ChargeMode mode, bool active, ILocalizer l)
         {
             if (active) return l.T("BadgeTopUpActive");
+
+            var target = input.Snapshot != null ? input.Snapshot.CurrentTarget : null;
+            var isNonLenovoTarget = target != null
+                && (string.Equals(target.Kind, "range", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(target.Kind, "stop", StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(target.Kind, "mode", StringComparison.OrdinalIgnoreCase) && !UiText.IsLenovoModeOptionId(target.OptionId)));
+
+            if (isNonLenovoTarget)
+            {
+                var isFull = (input.FullChargeTarget != null && input.FullChargeTarget.Equals(target))
+                    || (string.Equals(target.Kind, "stop", StringComparison.OrdinalIgnoreCase) && target.StopPercent.HasValue && target.StopPercent.Value >= 100)
+                    || (string.Equals(target.Kind, "mode", StringComparison.OrdinalIgnoreCase)
+                        && (string.Equals(target.OptionId, "Normal", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(target.OptionId, "Standard", StringComparison.OrdinalIgnoreCase)));
+                return isFull ? l.T("BadgeNormal") : l.T("BadgeConservation");
+            }
+
             switch (mode)
             {
                 case ChargeMode.Conservation: return l.T("BadgeConservation");
@@ -543,9 +571,13 @@ namespace TopUpGuard.UI
             {
                 text = l.T("PowerAcCharging");
             }
-            else
+            else if (snap.IsChargingNow == false)
             {
                 text = l.T("PowerAcNotCharging");
+            }
+            else
+            {
+                text = l.T("PowerAcConnected");
             }
 
             if (snap.PowerWatts.HasValue)

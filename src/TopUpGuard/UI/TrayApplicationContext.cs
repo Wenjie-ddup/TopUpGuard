@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Reflection;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -243,7 +244,7 @@ namespace TopUpGuard.UI
             };
             _startupTrimTimer.Start();
 
-            _showEvent = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, ShowSignalEventName);
+            _showEvent = CreateShowEvent();
             _showWaitHandle = System.Threading.ThreadPool.RegisterWaitForSingleObject(
                 _showEvent,
                 (s, timedOut) => ShowMainWindowFromExternal(),
@@ -253,6 +254,29 @@ namespace TopUpGuard.UI
 
             RefreshUi();
             _ = InitializeStartupAsync();
+        }
+
+        public static EventWaitHandleSecurity CreateShowEventSecurity()
+        {
+            return KernelObjectSecurity.CreateEventSecurity();
+        }
+
+        private static System.Threading.EventWaitHandle CreateShowEvent()
+        {
+            try
+            {
+                bool createdNew;
+                var ev = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, ShowSignalEventName, out createdNew, CreateShowEventSecurity());
+                if (createdNew)
+                {
+                    KernelObjectSecurity.TryApplyMediumIntegrityLabel(ev.SafeWaitHandle);
+                }
+                return ev;
+            }
+            catch (Exception)
+            {
+                return new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, ShowSignalEventName);
+            }
         }
 
         public static async Task RunDiagnosticsExportAsync(BatteryCoordinator coordinator)
@@ -797,6 +821,12 @@ namespace TopUpGuard.UI
                 if (string.Equals(target.Kind, "range", StringComparison.OrdinalIgnoreCase))
                 {
                     return Color.FromArgb(52, 211, 153);
+                }
+                if (string.Equals(target.Kind, "mode", StringComparison.OrdinalIgnoreCase) && !UiText.IsLenovoModeOptionId(target.OptionId))
+                {
+                    return string.Equals(target.OptionId, "Standard", StringComparison.OrdinalIgnoreCase)
+                        ? Color.FromArgb(251, 191, 36)
+                        : Color.FromArgb(52, 211, 153);
                 }
             }
             var mode = UiText.LegacyModeOf(snapshot);

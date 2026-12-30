@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.AccessControl;
 using System.Threading;
 using System.Windows.Forms;
 using TopUpGuard.Battery;
@@ -100,8 +101,18 @@ namespace TopUpGuard
                 else
                 {
                     bool createdNew;
-                    mutex = new Mutex(true, SingleInstanceMutexName, out createdNew);
-                    ownsMutex = createdNew;
+                    try
+                    {
+                        mutex = CreateSingleInstanceMutex(out createdNew);
+                        ownsMutex = createdNew;
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        mutex = null;
+                        ownsMutex = false;
+                        createdNew = false;
+                    }
+
                     if (!createdNew)
                     {
                         ownsMutex = false;
@@ -110,7 +121,7 @@ namespace TopUpGuard
                         {
                             try
                             {
-                                using (var ev = EventWaitHandle.OpenExisting(TrayApplicationContext.ShowSignalEventName))
+                                using (var ev = EventWaitHandle.OpenExisting(TrayApplicationContext.ShowSignalEventName, EventWaitHandleRights.Modify))
                                 {
                                     signaled = ev.Set();
                                 }
@@ -118,6 +129,11 @@ namespace TopUpGuard
                             catch (WaitHandleCannotBeOpenedException)
                             {
                                 Thread.Sleep(150);
+                            }
+                            catch (UnauthorizedAccessException)
+                            {
+                                logger.Info("Cannot open show event of running instance due to access rights (cross-integrity signal denied)");
+                                return 1;
                             }
                         }
 
@@ -180,6 +196,30 @@ namespace TopUpGuard
                     }
                     mutex.Dispose();
                 }
+            }
+        }
+
+        internal static MutexSecurity CreateSingleInstanceMutexSecurity()
+        {
+            var security = new MutexSecurity();
+            security.SetSecurityDescriptorSddlForm(KernelObjectSecurity.CrossIntegrityDaclSddl);
+            return security;
+        }
+
+        private static Mutex CreateSingleInstanceMutex(out bool createdNew)
+        {
+            try
+            {
+                var candidate = new Mutex(true, SingleInstanceMutexName, out createdNew, CreateSingleInstanceMutexSecurity());
+                if (createdNew)
+                {
+                    KernelObjectSecurity.TryApplyMediumIntegrityLabel(candidate.SafeWaitHandle);
+                }
+                return candidate;
+            }
+            catch (Exception)
+            {
+                return new Mutex(true, SingleInstanceMutexName, out createdNew);
             }
         }
 

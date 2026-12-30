@@ -8,11 +8,17 @@ namespace TopUpGuard.Diagnostics
     public sealed class AppLogger
     {
         private readonly object _sync = new object();
+        private DateTime _lastCleanupDate;
 
         public AppLogger(string directory = null)
         {
             DirectoryPath = directory ?? DefaultDirectoryPath;
+            RunRetentionCleanup();
+            _lastCleanupDate = DateTime.Today;
+        }
 
+        private void RunRetentionCleanup()
+        {
             try
             {
                 Directory.CreateDirectory(DirectoryPath);
@@ -68,6 +74,13 @@ namespace TopUpGuard.Diagnostics
                 var line = "[" + stamp + "] " + level + " " + message + suffix + Environment.NewLine;
                 lock (_sync)
                 {
+                    var today = DateTime.Today;
+                    if (_lastCleanupDate != today)
+                    {
+                        _lastCleanupDate = today;
+                        RunRetentionCleanup();
+                    }
+
                     Directory.CreateDirectory(DirectoryPath);
                     var file = Path.Combine(DirectoryPath, "topupguard-" + DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".log");
                     File.AppendAllText(file, line, new UTF8Encoding(false));

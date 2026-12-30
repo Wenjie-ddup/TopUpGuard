@@ -31,7 +31,7 @@ TopUpGuard is a portable, offline-first Windows tray app that keeps your laptop 
 
 - **Firmware-backed charge control, not software charge interception.** TopUpGuard talks to vendor firmware interfaces (Lenovo Vantage add-in DLLs loaded at runtime from your own installation, or vendor WMI BIOS namespaces) rather than polling and killing power in software.
 - **Everyday protection target (`DefaultProtection`).** Choose the daily care/limit option supported by your machine. The policy engine guards this default target against drift on ticks and startup (unless external override is explicitly allowed).
-- **Temporary Top Up to 100% with triple auto-restore.** Start a bounded top-up session from the panel or tray (`Top Up 100% (auto-restore in {0} h)` / Chinese `临时充满 100%（自动恢复）`). Sessions restore to a saved target snapshot (`RestoreTargetSnapshot`, falling back to `DefaultProtection`) when any of three conditions triggers:
+- **Temporary Top Up to 100% with triple auto-restore.** Start a bounded top-up session from the panel or tray (`Top Up 100% (auto-restore in {0} h)` / Chinese `临时充满 100%（{0} 小时自动恢复）`). Sessions restore to a saved target snapshot (`RestoreTargetSnapshot`, falling back to `DefaultProtection`) when any of three conditions triggers:
   1. **Time limit reached** — `DeadlineUtc` expires (UI presets 1 h / 2 h / 3 h, default 2 h; policy range up to 24 h).
   2. **Charge reaches full threshold** — optional `RestoreOnFull` restores when battery reaches **≥ 99%** (`FullThresholdPercent = 99`).
   3. **AC power unplugged** — optional `RestoreOnUnplug` restores when AC goes offline.
@@ -51,7 +51,7 @@ TopUpGuard is a portable, offline-first Windows tray app that keeps your laptop 
 Support levels:
 - **Verified:** Maintainer tested on real hardware (write → readback → observe actual charge-limit behavior → reboot persistence). In code, `SupportLevel.Verified` marks the Lenovo provider family; see per-model evidence in [docs/compatibility.md](docs/compatibility.md).
 - **Experimental:** Implemented against documented/known vendor WMI interfaces and covered by unit tests with simulated WMI fakes, **but not yet verified by the maintainer on real Dell/HP/ASUS hardware**. Community real-hardware reports are needed before promotion.
-- **ReadOnly:** Charge control unavailable or no matching provider. App shows battery percentage/status only and never writes charge settings (`FallbackChargeProvider`, `IsControlAvailable = false`).
+- **ReadOnly:** Charge control unavailable (`IsControlAvailable = false`) — either a matching brand provider whose `TryProbe` succeeded (renders that brand's read-only card with `GetUnavailableReasonText()` and a badge per `SupportLevel`, never falls back to generic `Fallback`) or `FallbackChargeProvider` when no brand `TryProbe` succeeds (`VendorKey = "fallback"`). App shows battery percentage/status only and never writes charge settings whenever `IsControlAvailable` is false.
 
 | Brand / model family | Interface & exact mechanism | Support level | Known limitations & notes |
 | --- | --- | --- | --- |
@@ -124,7 +124,7 @@ Release builds are **not Authenticode code-signed** (no paid EV/OV signing certi
 
 ### Default protection guard vs external override
 
-By default (`RespectExternalModeChange = false`) TopUpGuard treats your chosen target as the protected default. On periodic ticks (and startup reconciliation `startup-reconcile`), if the hardware target differs from `DefaultProtection`, TopUpGuard re-applies `DefaultProtection` and reports `StatusProtectDefaultRestored` (`已开启默认保护守护（外部修改将自动恢复）`).
+By default (`RespectExternalModeChange = false`) TopUpGuard treats your chosen target as the protected default. On periodic ticks (and startup reconciliation `startup-reconcile`), if the hardware target differs from `DefaultProtection`, TopUpGuard re-applies `DefaultProtection` and reports `StatusProtectDefaultRestored` (`Restored daily protection (corrected external change)`).
 
 If you use another vendor tool (such as Lenovo Vantage or Dell Power Manager) alongside TopUpGuard and want that tool's changes to win instead of being reverted, enable tray **`允许外部修改覆盖默认保护` / `Allow external changes to override default protection`**. When enabled, external changes are adopted as the new `DefaultProtection` (and any active top-up session is cleared) rather than reverted. The status notice confirms: `已允许外部修改覆盖默认保护`.
 
@@ -263,7 +263,7 @@ What happens when you click `Restart as administrator`:
 
 ## Privacy and Offline Operation
 
-- **Zero telemetry and zero network requests.** TopUpGuard contains no HTTP client, analytics, crash-upload SDK, update checker, or cloud sync. It does not connect to the internet. (Only `powercfg.exe /batteryreport` is invoked locally to generate the optional HTML battery report, and Explorer is launched locally with `/select,` to show exported files.)
+- **Zero telemetry and zero network requests.** TopUpGuard contains no HTTP client, analytics, crash-upload SDK, update checker, or cloud sync. It does not connect to the internet. (Only `powercfg.exe /batteryreport` is invoked locally to generate the optional HTML battery report, which is then opened in your default browser locally via shell open (`Process.Start` with `UseShellExecute = true`); diagnostic JSON export is instead revealed in Explorer via `explorer.exe /select,` and is not opened automatically.)
 - **Local storage only:**
   - Config/state: `%APPDATA%\TopUpGuard\state.json` (`StateStore`, atomic write via `.tmp` + replace/move, corrupt files backed up to `.bak` and defaults used; legacy `%APPDATA%\BatteryCare\state.json` is copied once on first run if new state does not exist).
   - Logs: `%LOCALAPPDATA%\TopUpGuard\logs\topupguard-yyyyMMdd.log` (kept for 14 days; contains operational messages and exception types/messages — review before sharing logs publicly).

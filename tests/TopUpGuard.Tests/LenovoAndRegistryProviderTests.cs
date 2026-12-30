@@ -5,6 +5,8 @@ using System.Linq;
 using TopUpGuard.Battery;
 using TopUpGuard.Control;
 using TopUpGuard.Localization;
+using TopUpGuard.Providers.Dell;
+using TopUpGuard.Providers.Fallback;
 using TopUpGuard.Providers.Lenovo;
 using TopUpGuard.Tests.Fakes;
 using Xunit;
@@ -211,8 +213,23 @@ namespace TopUpGuard.Tests
             Assert.IsType<LenovoChargeProvider>(defaults[0]);
 
             wmi.SetManufacturer("Dell Inc.");
-            var dellFallback = ProviderRegistry.Select(wmi, new Localizer("zh-CN"));
-            Assert.NotNull(dellFallback);
+            var dellReadOnly = ProviderRegistry.Select(wmi, new Localizer("zh-CN"));
+            Assert.IsType<DellChargeProvider>(dellReadOnly);
+            Assert.Equal("dell", dellReadOnly.VendorKey);
+            Assert.False(dellReadOnly.IsControlAvailable);
+
+            var wmiDellProbeFail = new FakeWmiGateway();
+            wmiDellProbeFail.SetManufacturer("Dell Inc.");
+            wmiDellProbeFail.OnQuery = (ns, cls) =>
+            {
+                if (string.Equals(cls, "EnumerationAttribute", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new WmiGatewayException("namespace missing", false);
+                }
+                return null;
+            };
+            var dellFallback = ProviderRegistry.Select(wmiDellProbeFail, new Localizer("zh-CN"));
+            Assert.IsType<FallbackChargeProvider>(dellFallback);
             Assert.Equal("fallback", dellFallback.VendorKey);
             Assert.False(dellFallback.IsControlAvailable);
 

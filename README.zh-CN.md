@@ -51,7 +51,7 @@ TopUpGuard 是一款便携、完全离线运行的 Windows 托盘充电保护工
 支持级别定义：
 - **Verified**：维护者已在真机上完成「写入 → 回读 → 观察真实充电停充行为 → 重启后复验」闭环验证。代码中联想 Provider 家族标记为 `SupportLevel.Verified`，具体已实测机型见 [docs/compatibility.md](docs/compatibility.md)。
 - **Experimental（实验性）**：按已知/公开厂商 WMI 接口实现，并用模拟 WMI（`FakeWmiGateway`）完成单元测试，但**维护者尚未在自购 Dell/HP/ASUS 真机上实测**。需社区真机报告补充证据后才能升级为 Verified。
-- **ReadOnly（只读）**：无匹配接口或控制不可用（`FallbackChargeProvider`，`IsControlAvailable = false`）。只显示电量与状态，绝不写充电设置。
+- **ReadOnly（只读）**：控制不可用（`IsControlAvailable = false`）——既包括品牌匹配且 `TryProbe` 成功但 `IsControlAvailable = false` 的品牌 Provider（展示该品牌只读卡片、`GetUnavailableReasonText()` 原因与按 `SupportLevel` 决定的徽标，不回退通用 `Fallback`），也包括无匹配品牌接口时的 `FallbackChargeProvider`（`VendorKey = "fallback"`）。只要 `IsControlAvailable` 为 `false`，就只显示电量与状态，绝不写充电设置。
 
 | 品牌 / 机型系列 | 接口与实现机制 | 支持级别 | 已知限制与说明 |
 | --- | --- | --- | --- |
@@ -123,7 +123,7 @@ TopUpGuard 是一款便携、完全离线运行的 Windows 托盘充电保护工
 
 ### 默认保护守护与「允许外部修改覆盖默认保护」
 
-- **默认状态（开关未勾选，`RespectExternalModeChange = false`）**：TopUpGuard 守护你选定的默认保护目标 `DefaultProtection`。后台 tick 发现固件当前目标与 `DefaultProtection` 不一致时（例如被联想 Vantage、其他电源工具或手动改 BIOS 改动），会自动重新应用 `DefaultProtection` 并提示 `已开启默认保护守护（外部修改将自动恢复）`（`StatusProtectDefaultRestored`）。
+- **默认状态（开关未勾选，`RespectExternalModeChange = false`）**：TopUpGuard 守护你选定的默认保护目标 `DefaultProtection`。后台 tick 发现固件当前目标与 `DefaultProtection` 不一致时（例如被联想 Vantage、其他电源工具或手动改 BIOS 改动），会自动重新应用 `DefaultProtection` 并提示 `StatusProtectDefaultRestored`（`已恢复日常保护（已纠正外部修改）`）。
 - **勾选开启后（`RespectExternalModeChange = true`）**：托盘项文字仍为 `允许外部修改覆盖默认保护`，含义变为「允许外部工具覆盖默认保护」。一旦检测到非 TopUpGuard 预期内的外部修改，程序**不会**把设置改回去，而是把外部目标保存为新的 `DefaultProtection`，并清掉正在进行的临时充满会话（`external-change`），状态栏提示 `已允许外部修改覆盖默认保护`。适合你同时使用厂商官方工具并希望以官方工具修改为准的场景。
 
 ### 临时充满 100% 与三重恢复细节
@@ -265,12 +265,12 @@ Register-ScheduledTask -TaskName 'TopUpGuard-Logon' -Action $action -Trigger $tr
 - **会话恢复挂起到下次启动**：如果退出时还有一个未结束的临时充满 `TemporarySession`，它会连同 `DeadlineUtc` 与 `RestoreTargetSnapshot` 一起保留在 `state.json` 中。下次启动 TopUpGuard 时，`PolicyEngine.OnStartup` 按当前 UTC 时间判断：
   - **关机期间已经过了截止时间** → 清除会话并立即执行恢复写入（目标取 `RestoreTargetSnapshot` → `DefaultProtection` → 推荐默认目标），原因码 `startup-topup-expired`。
   - **截止时间尚未到且当前 Provider 支持临时充满目标** → 继续会话（已在满充目标则 `topup-active` 不写；不在满充目标则 `topup-resume` 补写满充目标）。
-  - **当前 Provider 不再支持满充目标**（例如换到只读机型）→ 清除会话并恢复到之前的目标（`topup-restore-unsupported`）。
+  - **当前 Provider 不再支持满充目标**（例如当前固件不提供满充目标，GetFullChargeTarget() 返回 null）→ 清除会话并恢复到之前的目标（`topup-restore-unsupported`）。
   - **没有临时会话** → 若 `HasUserPreference` 为真且当前硬件目标与 `DefaultProtection` 不一致，执行 `startup-reconcile` 恢复默认保护；首次运行（`HasUserPreference` 为假）则采纳当前固件状态作为默认（`adopt-current`），不乱改用户当前档位。
 
 ## 隐私与离线声明
 
-- **零遥测、零网络请求**：程序内没有任何网络请求代码、统计 SDK、崩溃上报或自动更新联网模块，运行时完全离线工作，不连接任何服务器。（导出电池报告仅调用系统本地命令 `powercfg.exe /batteryreport`，导出完成后用本机资源管理器 `explorer.exe /select,` 选中文件。）
+- **零遥测、零网络请求**：程序内没有任何网络请求代码、统计 SDK、崩溃上报或自动更新联网模块，运行时完全离线工作，不连接任何服务器。（导出电池报告仅调用系统本地命令 `powercfg.exe /batteryreport` 生成 HTML 文件，并在本地默认浏览器中通过 Shell 打开（`Process.Start` + `UseShellExecute = true`）；只有诊断 JSON 导出才会调用本机资源管理器 `explorer.exe /select,` 选中文件，不会自动打开 JSON 文件本身。）
 - **数据只保存在本机**：
   - 配置文件：`%APPDATA%\TopUpGuard\state.json`（`StateStore` 用 `DataContractJsonSerializer` 序列化，先写 `.tmp` 再原子替换/移动；文件损坏时自动备份 `.bak` 并用默认配置启动。首次运行若新配置不存在而旧目录 `%APPDATA%\BatteryCare\state.json` 存在，会尝试一次性复制迁移旧配置，迁移失败不阻断启动）。
   - 运行日志：`%LOCALAPPDATA%\TopUpGuard\logs\topupguard-yyyyMMdd.log`（保留最近 14 天；记录运行事件与异常消息，公开分享前请自行扫一眼有无个人路径）。

@@ -544,10 +544,11 @@ namespace TopUpGuard.Tests
             Assert.Equal(4, defaultsDefaultArgs.Count);
 
             wmi.SetManufacturer("Dell Inc.");
-            var selectedFallback = ProviderRegistry.Select(wmi, localizer);
-            var fb = Assert.IsType<FallbackChargeProvider>(selectedFallback);
-            Assert.Equal("fallback", fb.VendorKey);
-            Assert.False(fb.IsControlAvailable);
+            var selectedDell = ProviderRegistry.Select(wmi, localizer);
+            var dell = Assert.IsType<DellChargeProvider>(selectedDell);
+            Assert.Equal("dell", dell.VendorKey);
+            Assert.False(dell.IsControlAvailable);
+            Assert.Empty(dell.GetLimitOptions());
 
             var asusWmi = CreateAsusWmi();
             asusWmi.Calls.Clear();

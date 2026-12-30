@@ -355,6 +355,11 @@ namespace TopUpGuard.Policy
                     return BuildRestoreDecision(state, session, snapshot, provider, "topup-timeout", nowUtc);
                 }
 
+                if (snapshot.ReadbackReliability == ReadbackReliability.CacheOnlyReadback)
+                {
+                    return Finish(state, null, "topup-active", false, nowUtc);
+                }
+
                 if (snapshot.CurrentTarget == null || !snapshot.CurrentTarget.Equals(full))
                 {
                     return Finish(state, full.Clone(), "topup-keep", false, nowUtc);
@@ -364,6 +369,11 @@ namespace TopUpGuard.Policy
             }
 
             var sanitizedChanged = SanitizeDefaultProtection(state, provider);
+            if (snapshot.ReadbackReliability == ReadbackReliability.CacheOnlyReadback)
+            {
+                return Finish(state, null, "steady", sanitizedChanged, nowUtc);
+            }
+
             if (!state.RespectExternalModeChange)
             {
                 if (snapshot.CurrentTarget == null)

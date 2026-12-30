@@ -101,11 +101,10 @@ namespace TopUpGuard
             {
                 if (!isProcessRunning(oldPid))
                 {
-                    return tryAcquireMutex();
+                    if (tryAcquireMutex()) return true;
                 }
                 sleepMilliseconds(sleepStepMs);
             }
-
             return false;
         }
 

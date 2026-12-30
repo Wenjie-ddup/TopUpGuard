@@ -33,12 +33,7 @@ namespace TopUpGuard.Control
                             var row = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
                             foreach (PropertyData p in mo.Properties)
                             {
-                                if (p == null || string.IsNullOrEmpty(p.Name))
-                                {
-                                    continue;
-                                }
-
-                                if (p.Name.IndexOf("password", StringComparison.OrdinalIgnoreCase) >= 0)
+                                if (p == null || !IsPropertyNameAllowed(p.Name))
                                 {
                                     continue;
                                 }
@@ -62,6 +57,22 @@ namespace TopUpGuard.Control
             {
                 throw Wrap(ex);
             }
+        }
+
+        public static bool IsPropertyNameAllowed(string propertyName)
+        {
+            if (string.IsNullOrEmpty(propertyName))
+            {
+                return false;
+            }
+
+            if (string.Equals(propertyName, "IsPasswordSet", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return propertyName.IndexOf("password", StringComparison.OrdinalIgnoreCase) < 0
+                && propertyName.IndexOf("passwd", StringComparison.OrdinalIgnoreCase) < 0;
         }
 
         public bool HasMethod(string ns, string className, string methodName)

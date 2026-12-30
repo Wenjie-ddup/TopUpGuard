@@ -610,6 +610,7 @@ namespace TopUpGuard.UI
                 IsControlAvailable = SafeProviderValue(p => p.IsControlAvailable, false),
                 Options = SafeGetLimitOptions(),
                 FullChargeTargetAvailable = SafeGetFullChargeTarget() != null,
+                FullChargeTarget = SafeGetFullChargeTarget(),
                 CardHintText = SafeGetProviderText(p => p.GetCardHintText()),
                 UnavailableReason = SafeGetProviderText(p => p.GetUnavailableReasonText()),
                 Localizer = L
