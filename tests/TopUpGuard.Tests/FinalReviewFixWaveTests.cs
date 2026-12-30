@@ -850,6 +850,163 @@ namespace TopUpGuard.Tests
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool GetKernelObjectSecurity(IntPtr handle, uint requestedInformation, IntPtr securityDescriptor, uint length, out uint lengthNeeded);
 
+        [Fact]
+        public void OnTick_CacheOnlyReadback_StaleCurrentEqualsRestore_StillWritesRestoreOnce()
+        {
+            var provider = new FakeProvider
+            {
+                IsControlAvailable = true,
+                RecommendedTarget = StopTarget(80),
+                FullTarget = StopTarget(100)
+            };
+            var state = MakeSessionState(StopTarget(80), NowUtc.AddHours(-1));
+            var snap = new ChargeSnapshot
+            {
+                CurrentTarget = StopTarget(80),
+                ReadbackReliability = ReadbackReliability.CacheOnlyReadback,
+                IsAcOnline = true,
+                Percent = 50
+            };
+
+            var d = PolicyEngine.OnTick(state, snap, StopTarget(100), provider, NowUtc);
+            Assert.Equal("topup-timeout", d.Reason);
+            Assert.Null(state.TemporarySession);
+            Assert.Equal(StopTarget(80), d.Target);
+
+            var next = PolicyEngine.OnTick(state, snap, StopTarget(80), provider, NowUtc.AddMinutes(1));
+            Assert.Null(next.Target);
+            Assert.Equal("steady", next.Reason);
+        }
+
+        [Fact]
+        public void OnStartup_CacheOnlyReadback_ExpiredSessionStaleCurrentEqualsRestore_RestoresOnce()
+        {
+            var provider = new FakeProvider
+            {
+                IsControlAvailable = true,
+                RecommendedTarget = StopTarget(80),
+                FullTarget = StopTarget(100)
+            };
+            var state = MakeSessionState(StopTarget(80), NowUtc.AddMinutes(-30));
+            var snap = new ChargeSnapshot
+            {
+                CurrentTarget = StopTarget(80),
+                ReadbackReliability = ReadbackReliability.CacheOnlyReadback,
+                IsAcOnline = true,
+                Percent = 50
+            };
+
+            var d = PolicyEngine.OnStartup(state, snap, provider, NowUtc);
+            Assert.Equal("startup-topup-expired", d.Reason);
+            Assert.Null(state.TemporarySession);
+            Assert.Equal(StopTarget(80), d.Target);
+
+            var next = PolicyEngine.OnTick(state, snap, d.Target, provider, NowUtc.AddMinutes(1));
+            Assert.Null(next.Target);
+            Assert.Equal("steady", next.Reason);
+        }
+
+        [Fact]
+        public async Task AsusCacheOnlyReadback_StaticDstsEqualsRestore_TimeoutWritesExactlyOneRealRestore()
+        {
+            const string nsWmi = "root\\wmi";
+            const string clsAtk = "AsusAtkWmi_WMNB";
+            var wmi = new FakeWmiGateway();
+            wmi.SetManufacturer("ASUSTeK COMPUTER INC.");
+            wmi.SetRows(nsWmi, clsAtk, new Dictionary<string, object> { ["Name"] = "AsusAtkWmi_WMNB" });
+            wmi.SetMethods(nsWmi, clsAtk, "DEVS", "DSTS");
+            wmi.SetRows("root\\cimv2", "Win32_Battery", new Dictionary<string, object> { ["EstimatedChargeRemaining"] = 60 });
+            wmi.OnInvoke = call =>
+            {
+                if (string.Equals(call.Method, "DSTS", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new MethodResult
+                    {
+                        Value = 80L,
+                        Outputs = new Dictionary<string, object> { ["ReturnValue"] = 80L }
+                    };
+                }
+                if (string.Equals(call.Method, "DEVS", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new MethodResult
+                    {
+                        Value = 0L,
+                        Outputs = new Dictionary<string, object> { ["ReturnValue"] = 0L }
+                    };
+                }
+                return null;
+            };
+
+            var l = new Localizer("zh-CN");
+            var dir = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            var stateFile = Path.Combine(dir, "state.json");
+            try
+            {
+                var provider = new AsusChargeProvider(wmi, l, new Func<bool?>(() => true));
+                string probeReason;
+                Assert.True(provider.TryProbe(out probeReason), probeReason);
+                Assert.True(provider.IsControlAvailable);
+                var now = NowUtc;
+                var c = new BatteryCoordinator(
+                    provider,
+                    new StateStore(stateFile),
+                    new AppLogger(Path.Combine(dir, "logs")),
+                    localizer: l,
+                    clock: () => now,
+                    isAdminProcess: () => true);
+
+                await c.InitializeAsync();
+                Assert.Empty(wmi.InvokesByMethod("DEVS"));
+
+                await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
+                Assert.NotNull(c.State.TemporarySession);
+                var devsAfterStart = Assert.Single(wmi.InvokesByMethod("DEVS"));
+                Assert.Equal(100L, Convert.ToInt64(devsAfterStart.PositionalArgs[1], CultureInfo.InvariantCulture));
+
+                now = now.AddHours(3);
+                await c.TickAsync();
+
+                var devsAfterTimeout = wmi.InvokesByMethod("DEVS").ToList();
+                Assert.Equal(2, devsAfterTimeout.Count);
+                Assert.Equal(80L, Convert.ToInt64(devsAfterTimeout[1].PositionalArgs[1], CultureInfo.InvariantCulture));
+                Assert.Null(c.State.TemporarySession);
+                Assert.Null(new StateStore(stateFile).Load().TemporarySession);
+                Assert.Null(c.LastError);
+
+                for (var i = 0; i < 3; i++)
+                {
+                    await c.TickAsync();
+                }
+
+                Assert.Equal(2, wmi.InvokesByMethod("DEVS").Count());
+                Assert.Null(c.LastError);
+                Assert.False(c.IsInCooldown);
+            }
+            finally
+            {
+                DeleteQuietly(dir);
+            }
+        }
+
+        [Fact]
+        public void ResolveTrayColor_HpFullChargeModeOption_IsAmberWhileHealthModeIsGreen()
+        {
+            var method = typeof(TrayApplicationContext).GetMethod("ResolveTrayColor", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(method);
+            var state = new PolicyState { DefaultProtection = new ProtectionTarget { Kind = "mode", OptionId = "Maximize my battery health" } };
+
+            foreach (var fullOption in new[] { "Let HP manage my battery charging", "HP default", "Standard" })
+            {
+                var snap = new ChargeSnapshot { CurrentTarget = new ProtectionTarget { Kind = "mode", OptionId = fullOption } };
+                var color = (Color)method.Invoke(null, new object[] { snap, state });
+                Assert.Equal(Color.FromArgb(251, 191, 36), color);
+            }
+
+            var healthSnap = new ChargeSnapshot { CurrentTarget = new ProtectionTarget { Kind = "mode", OptionId = "Maximize my battery health" } };
+            Assert.Equal(Color.FromArgb(52, 211, 153), (Color)method.Invoke(null, new object[] { healthSnap, state }));
+        }
+
         private static void DeleteQuietly(string dir)
         {
             try

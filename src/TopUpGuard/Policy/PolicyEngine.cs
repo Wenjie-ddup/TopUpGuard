@@ -266,14 +266,14 @@ namespace TopUpGuard.Policy
                 if (IsExpired(session, nowUtc))
                 {
                     state.TemporarySession = null;
-                    return BuildRestoreDecision(state, session, snap, provider, "startup-topup-expired", nowUtc);
+                    return BuildRestoreDecision(state, session, snap, provider, "startup-topup-expired", nowUtc, true);
                 }
 
                 var full = provider.GetFullChargeTarget();
                 if (full == null)
                 {
                     state.TemporarySession = null;
-                    return BuildRestoreDecision(state, session, snap, provider, "topup-restore-unsupported", nowUtc);
+                    return BuildRestoreDecision(state, session, snap, provider, "topup-restore-unsupported", nowUtc, true);
                 }
 
                 if (snap.CurrentTarget == null || snap.CurrentTarget.Equals(full))
@@ -345,14 +345,14 @@ namespace TopUpGuard.Policy
                 if (restoreReason != null)
                 {
                     state.TemporarySession = null;
-                    return BuildRestoreDecision(state, session, snapshot, provider, restoreReason, nowUtc);
+                    return BuildRestoreDecision(state, session, snapshot, provider, restoreReason, nowUtc, true);
                 }
 
                 var full = provider.GetFullChargeTarget();
                 if (full == null)
                 {
                     state.TemporarySession = null;
-                    return BuildRestoreDecision(state, session, snapshot, provider, "topup-timeout", nowUtc);
+                    return BuildRestoreDecision(state, session, snapshot, provider, "topup-timeout", nowUtc, true);
                 }
 
                 if (snapshot.ReadbackReliability == ReadbackReliability.CacheOnlyReadback)
@@ -418,10 +418,14 @@ namespace TopUpGuard.Policy
             return !object.Equals(old, state.DefaultProtection);
         }
 
-        private static PolicyDecision BuildRestoreDecision(PolicyState state, TemporaryTopUpSession session, ChargeSnapshot snap, IChargeControlProvider provider, string reason, DateTimeOffset nowUtc)
+        private static PolicyDecision BuildRestoreDecision(PolicyState state, TemporaryTopUpSession session, ChargeSnapshot snap, IChargeControlProvider provider, string reason, DateTimeOffset nowUtc, bool forceCacheOnlyRestore = false)
         {
             var restore = ResolveRestoreTarget(session, state, provider);
-            var target = (restore != null && (snap.CurrentTarget == null || !snap.CurrentTarget.Equals(restore)))
+            var bypassCachedMatch = forceCacheOnlyRestore
+                && restore != null
+                && snap != null
+                && snap.ReadbackReliability == ReadbackReliability.CacheOnlyReadback;
+            var target = (restore != null && (bypassCachedMatch || snap.CurrentTarget == null || !snap.CurrentTarget.Equals(restore)))
                 ? restore.Clone()
                 : null;
             return Finish(state, target, reason, true, nowUtc);

@@ -824,7 +824,7 @@ namespace TopUpGuard.UI
                 }
                 if (string.Equals(target.Kind, "mode", StringComparison.OrdinalIgnoreCase) && !UiText.IsLenovoModeOptionId(target.OptionId))
                 {
-                    return string.Equals(target.OptionId, "Standard", StringComparison.OrdinalIgnoreCase)
+                    return TopUpGuard.Providers.Hp.HpChargeProvider.IsKnownFullChargeModeOption(target.OptionId)
                         ? Color.FromArgb(251, 191, 36)
                         : Color.FromArgb(52, 211, 153);
                 }

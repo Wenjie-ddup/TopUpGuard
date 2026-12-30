@@ -321,6 +321,16 @@ namespace TopUpGuard.Providers.Hp
             return new ProtectionTarget { Kind = "stop", StopPercent = 80 };
         }
 
+        public static bool IsKnownFullChargeModeOption(string optionId)
+        {
+            if (string.IsNullOrEmpty(optionId)) return false;
+            foreach (var candidate in StandardValueCandidates)
+            {
+                if (string.Equals(candidate, optionId, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
         public ProtectionTarget GetFullChargeTarget()
         {
             if (!IsControlAvailable)
