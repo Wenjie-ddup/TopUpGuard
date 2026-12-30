@@ -115,6 +115,87 @@ namespace TopUpGuard.Tests
             Assert.Equal(Color.Gray, TopUpGuard.UI.TrayIconRenderer.AccentFor(new ChargeSnapshot { CurrentTarget = null }, idleState, now));
         }
 
+        [Fact]
+        public void FormatTrayTooltip_StopAndRangeTargets_ShowProtectionTargetNotFullCharge()
+        {
+            var now = new DateTimeOffset(2026, 12, 30, 6, 0, 0, TimeSpan.Zero);
+            var state = new PolicyState();
+            var zh = new Localizer("zh-CN");
+            var en = new Localizer("en-US");
+
+            var stop80 = new ChargeSnapshot
+            {
+                Percent = 75,
+                IsAcOnline = true,
+                CurrentTarget = new ProtectionTarget { Kind = "stop", StopPercent = 80 }
+            };
+            var zhStop = UiText.FormatTrayTooltip(stop80, state, now, zh);
+            var enStop = UiText.FormatTrayTooltip(stop80, state, now, en);
+            Assert.True(zhStop.Length <= 63);
+            Assert.True(enStop.Length <= 63);
+            Assert.DoesNotContain("满充", zhStop);
+            Assert.DoesNotContain("Full Charge", enStop);
+            Assert.Contains("80%", zhStop);
+            Assert.Contains("80%", enStop);
+
+            var range50to80 = new ChargeSnapshot
+            {
+                Percent = 75,
+                IsAcOnline = true,
+                CurrentTarget = new ProtectionTarget { Kind = "range", StartPercent = 50, StopPercent = 80 }
+            };
+            var zhRange = UiText.FormatTrayTooltip(range50to80, state, now, zh);
+            var enRange = UiText.FormatTrayTooltip(range50to80, state, now, en);
+            Assert.True(zhRange.Length <= 63);
+            Assert.True(enRange.Length <= 63);
+            Assert.DoesNotContain("满充", zhRange);
+            Assert.DoesNotContain("Full Charge", enRange);
+            Assert.Contains("50", zhRange);
+            Assert.Contains("80", zhRange);
+            Assert.Contains("50", enRange);
+            Assert.Contains("80", enRange);
+
+            var lenovoNormal = new ChargeSnapshot { Percent = 75, IsAcOnline = true, CurrentTarget = ModeTarget("Normal") };
+            Assert.Contains("满充模式", UiText.FormatTrayTooltip(lenovoNormal, state, now, zh));
+            Assert.Contains("Full Charge", UiText.FormatTrayTooltip(lenovoNormal, state, now, en));
+            var lenovoStorage = new ChargeSnapshot { Percent = 75, IsAcOnline = true, CurrentTarget = ModeTarget("Storage") };
+            Assert.Contains("日常养护", UiText.FormatTrayTooltip(lenovoStorage, state, now, zh));
+            Assert.Contains("Daily Care", UiText.FormatTrayTooltip(lenovoStorage, state, now, en));
+        }
+
+        [Fact]
+        public void ResolveTrayColor_StopAndRangeProtectionTargets_UseProtectedGreenNotAmber()
+        {
+            var method = typeof(TrayApplicationContext).GetMethod("ResolveTrayColor", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(method);
+
+            Func<ProtectionTarget, Color> colorFor = target => (Color)method.Invoke(null, new object[] { new ChargeSnapshot { CurrentTarget = target, Percent = 75 }, new PolicyState() });
+            var protectedGreen = colorFor(ModeTarget("Storage"));
+            var amber = colorFor(ModeTarget("Normal"));
+            Assert.Equal(Color.FromArgb(52, 211, 153), protectedGreen);
+            Assert.Equal(Color.FromArgb(251, 191, 36), amber);
+
+            Assert.Equal(protectedGreen, colorFor(new ProtectionTarget { Kind = "stop", StopPercent = 80 }));
+            Assert.Equal(protectedGreen, colorFor(new ProtectionTarget { Kind = "range", StartPercent = 50, StopPercent = 80 }));
+            Assert.Equal(amber, colorFor(new ProtectionTarget { Kind = "stop", StopPercent = 100 }));
+
+            Assert.Equal(protectedGreen, colorFor(ModeTarget("Storage")));
+            Assert.Equal(amber, colorFor(ModeTarget("Normal")));
+            Assert.Equal(Color.FromArgb(129, 140, 248), colorFor(ModeTarget("Quick")));
+            Assert.Equal(Color.FromArgb(148, 163, 184), colorFor(null));
+
+            var sessionState = new PolicyState
+            {
+                TemporarySession = new TemporaryTopUpSession { StartedUtc = DateTimeOffset.UtcNow, DeadlineUtc = DateTimeOffset.UtcNow.AddHours(1) }
+            };
+            var sessionColor = (Color)method.Invoke(null, new object[]
+            {
+                new ChargeSnapshot { CurrentTarget = new ProtectionTarget { Kind = "range", StartPercent = 50, StopPercent = 80 } },
+                sessionState
+            });
+            Assert.Equal(Color.FromArgb(56, 189, 248), sessionColor);
+        }
+
         private static ProtectionTarget ModeTarget(string id)
         {
             return new ProtectionTarget { Kind = "mode", OptionId = id };

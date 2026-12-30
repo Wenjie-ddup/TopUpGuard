@@ -13,10 +13,10 @@ namespace TopUpGuard.Providers.Fallback
         private readonly ILocalizer _l;
         private readonly Func<bool?> _acOnlineProvider;
 
-        public FallbackChargeProvider(IWmiGateway wmi = null, Func<bool?> acOnlineProvider = null)
+        public FallbackChargeProvider(IWmiGateway wmi = null, Func<bool?> acOnlineProvider = null, ILocalizer localizer = null)
         {
             _wmi = wmi ?? new SystemManagementWmiGateway();
-            _l = new Localizer("auto");
+            _l = localizer ?? new Localizer("auto");
             _acOnlineProvider = acOnlineProvider ?? (() =>
                 SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online ? (bool?)true :
                 SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline ? (bool?)false : null);

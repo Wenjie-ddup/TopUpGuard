@@ -134,7 +134,11 @@ namespace TopUpGuard.UI
             }
             else
             {
-                text = l.T("BatteryCareLabel") + " " + percent + "% · " + ModeDisplayName(LegacyModeOf(snapshot), l);
+                var currentTarget = snapshot.CurrentTarget;
+                var isRangeOrStop = currentTarget != null
+                    && (string.Equals(currentTarget.Kind, "range", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(currentTarget.Kind, "stop", StringComparison.OrdinalIgnoreCase));
+                text = l.T("BatteryCareLabel") + " " + percent + "% · " + (isRangeOrStop ? DescribeTarget(currentTarget, l) : ModeDisplayName(LegacyModeOf(snapshot), l));
             }
 
             return text.Length <= 63 ? text : text.Substring(0, 63);

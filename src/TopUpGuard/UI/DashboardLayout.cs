@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using TopUpGuard.Control;
 
 namespace TopUpGuard.UI
@@ -123,6 +124,86 @@ namespace TopUpGuard.UI
                 if (seen.Add(id)) result.Add(id);
             }
             return result;
+        }
+
+        public static ProtectionTarget TryBuildRangeTarget(string regionId, ProtectionTarget currentTarget, IReadOnlyList<LimitOption> options)
+        {
+            if (string.IsNullOrEmpty(regionId)) return null;
+            var isStop = regionId.StartsWith("stop-", StringComparison.Ordinal);
+            if (!isStop && !regionId.StartsWith("start-", StringComparison.Ordinal)) return null;
+
+            int pct;
+            var suffix = regionId.Substring(isStop ? 5 : 6);
+            if (!int.TryParse(suffix, NumberStyles.Integer, CultureInfo.InvariantCulture, out pct)) return null;
+
+            var currentIsRange = currentTarget != null && string.Equals(currentTarget.Kind, "range", StringComparison.Ordinal);
+            int? start;
+            int? stop;
+            if (isStop)
+            {
+                stop = pct;
+                start = currentIsRange ? currentTarget.StartPercent : null;
+                if (!start.HasValue) start = DefaultStartForStop(pct, options);
+            }
+            else
+            {
+                start = pct;
+                stop = currentIsRange ? currentTarget.StopPercent : null;
+                if (!stop.HasValue) stop = DefaultStopForStart(pct, options);
+            }
+
+            if (!start.HasValue || !stop.HasValue
+                || start.Value >= stop.Value
+                || start.Value < 20 || start.Value > 100
+                || stop.Value < 20 || stop.Value > 100)
+            {
+                return null;
+            }
+
+            return new ProtectionTarget { Kind = "range", StartPercent = start.Value, StopPercent = stop.Value };
+        }
+
+        private static int? DefaultStartForStop(int stop, IReadOnlyList<LimitOption> options)
+        {
+            int? best = null;
+            foreach (var s in CollectSlotPercents("start-", options))
+            {
+                if (s < stop && (!best.HasValue || s > best.Value)) best = s;
+            }
+            if (best.HasValue) return best;
+
+            var fallback = Math.Max(20, stop - 10);
+            if (fallback < stop) return fallback;
+            return 40 < stop ? (int?)40 : null;
+        }
+
+        private static int? DefaultStopForStart(int start, IReadOnlyList<LimitOption> options)
+        {
+            int? best = null;
+            foreach (var s in CollectSlotPercents("stop-", options))
+            {
+                if (s > start && (!best.HasValue || s < best.Value)) best = s;
+            }
+            if (best.HasValue) return best;
+
+            return start + 10 <= 100 ? (int?)(start + 10) : null;
+        }
+
+        private static List<int> CollectSlotPercents(string prefix, IReadOnlyList<LimitOption> options)
+        {
+            var list = new List<int>();
+            if (options == null) return list;
+
+            foreach (var option in options)
+            {
+                if (option == null || string.IsNullOrEmpty(option.RegionId) || !option.RegionId.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                int value;
+                if (int.TryParse(option.RegionId.Substring(prefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                {
+                    list.Add(value);
+                }
+            }
+            return list;
         }
 
         public static RectangleF ScaleRect(RectangleF logical, float scale)

@@ -443,6 +443,251 @@ namespace TopUpGuard.Tests
             }
         }
 
+        [Fact]
+        public void TrayChargeRangeItems_CombinePartialTargetsAndCheckByDimension()
+        {
+            RunSta(RunTrayChargeRangeScenario, TimeSpan.FromSeconds(35));
+        }
+
+        [Fact]
+        public void TrayChargeRangeInvalidCombination_ShowsNoticeWithoutApplying()
+        {
+            RunSta(RunTrayChargeRangeInvalidScenario, TimeSpan.FromSeconds(30));
+        }
+
+        [Fact]
+        public void FallbackReadOnlyCard_SwitchesReasonAndHintLanguageImmediately()
+        {
+            RunSta(RunFallbackLanguageSwitchScenario, TimeSpan.FromSeconds(25));
+        }
+
+        private static List<ToolStripMenuItem> GetDynamicTrayItems(TrayApplicationContext tray)
+        {
+            var field = typeof(TrayApplicationContext).GetField("_dynamicOptionItems", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            var items = field.GetValue(tray) as List<ToolStripMenuItem>;
+            Assert.NotNull(items);
+            return items;
+        }
+
+        private static ToolStripMenuItem GetTrayOptionItem(TrayApplicationContext tray, List<LimitOption> options, string regionId)
+        {
+            var idx = options.FindIndex(o => o.RegionId == regionId);
+            Assert.True(idx >= 0, "Option not in test list: " + regionId);
+            var items = GetDynamicTrayItems(tray);
+            Assert.Equal(options.Count, items.Count);
+            Assert.True(idx < items.Count);
+            return items[idx];
+        }
+
+        private static void PumpFor(Func<bool> condition, TimeSpan timeout)
+        {
+            var deadline = DateTime.UtcNow.Add(timeout);
+            while (!condition() && DateTime.UtcNow < deadline)
+            {
+                Application.DoEvents();
+                Thread.Sleep(10);
+            }
+            for (var i = 0; i < 8; i++) { Application.DoEvents(); Thread.Sleep(5); }
+        }
+
+        private static void RunTrayChargeRangeScenario()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            TrayApplicationContext tray = null;
+            try
+            {
+                var localizer = new Localizer("zh-CN");
+                var fake = new FakeProvider
+                {
+                    VendorKey = "dell",
+                    ControlStyle = LimitControlStyle.ChargeRange,
+                    SupportLevel = SupportLevel.Experimental,
+                    IsControlAvailable = true,
+                    FullTarget = new ProtectionTarget { Kind = "mode", OptionId = "Standard" },
+                    RecommendedTarget = new ProtectionTarget { Kind = "range", StartPercent = 50, StopPercent = 80 },
+                    Snapshot = new ChargeSnapshot
+                    {
+                        CurrentTarget = new ProtectionTarget { Kind = "range", StartPercent = 50, StopPercent = 80 },
+                        Percent = 75,
+                        IsAcOnline = true,
+                        IsChargingNow = true
+                    },
+                    Options = new List<LimitOption>
+                    {
+                        new LimitOption { RegionId = "range-standard", Id = "range-standard", Title = "标准", Target = new ProtectionTarget { Kind = "mode", OptionId = "Standard" } },
+                        new LimitOption { RegionId = "stop-60", Id = "stop-60", Title = "60%", Target = new ProtectionTarget { Kind = "range", StartPercent = null, StopPercent = 60 } },
+                        new LimitOption { RegionId = "stop-80", Id = "stop-80", Title = "80%", Target = new ProtectionTarget { Kind = "range", StartPercent = null, StopPercent = 80 } },
+                        new LimitOption { RegionId = "start-40", Id = "start-40", Title = "40%", Target = new ProtectionTarget { Kind = "range", StartPercent = 40, StopPercent = null } },
+                        new LimitOption { RegionId = "start-50", Id = "start-50", Title = "50%", Target = new ProtectionTarget { Kind = "range", StartPercent = 50, StopPercent = null } }
+                    }
+                };
+                fake.SupportedPredicate = t => t != null && fake.IsControlAvailable
+                    && (!string.Equals(t.Kind, "range", StringComparison.Ordinal) || (t.StartPercent.HasValue && t.StopPercent.HasValue));
+
+                var c = new BatteryCoordinator(fake, new StateStore(Path.Combine(dir, "state.json")), new AppLogger(Path.Combine(dir, "logs")), localizer);
+                PumpUntil(c.InitializeAsync(), TimeSpan.FromSeconds(5));
+
+                tray = new TrayApplicationContext(c, showMainWindowOnStartup: false);
+                PumpFor(() => false, TimeSpan.FromMilliseconds(300));
+                tray.RefreshMenuTexts();
+
+                Assert.True(GetTrayOptionItem(tray, fake.Options, "stop-80").Checked, "stop-80 should be checked for range 50-80");
+                Assert.True(GetTrayOptionItem(tray, fake.Options, "start-50").Checked, "start-50 should be checked for range 50-80");
+                Assert.False(GetTrayOptionItem(tray, fake.Options, "stop-60").Checked, "stop-60 should not be checked for range 50-80");
+
+                var stop60 = GetTrayOptionItem(tray, fake.Options, "stop-60");
+                var baseline = fake.AppliedTargets.Count;
+                stop60.PerformClick();
+                PumpFor(() => fake.AppliedTargets.Count > baseline || c.LastError != null, TimeSpan.FromSeconds(5));
+                PumpFor(() => !c.IsManualBusy, TimeSpan.FromSeconds(5));
+
+                Assert.Null(c.LastError);
+                Assert.Equal(baseline + 1, fake.AppliedTargets.Count);
+                var last = fake.AppliedTargets.Last();
+                Assert.Equal("range", last.Kind);
+                Assert.Equal((int?)60, last.StopPercent);
+                Assert.True(last.StartPercent.HasValue && last.StartPercent.Value < 60);
+                Assert.Equal((int?)50, last.StartPercent);
+
+                tray.RefreshMenuTexts();
+                Assert.True(GetTrayOptionItem(tray, fake.Options, "stop-60").Checked, "stop-60 should be checked after applying range 50-60");
+                Assert.False(GetTrayOptionItem(tray, fake.Options, "stop-80").Checked, "stop-80 should be unchecked after applying range 50-60");
+
+                var stdItem = GetTrayOptionItem(tray, fake.Options, "range-standard");
+                var baselineStd = fake.AppliedTargets.Count;
+                stdItem.PerformClick();
+                PumpFor(() => fake.AppliedTargets.Count > baselineStd || c.LastError != null, TimeSpan.FromSeconds(5));
+                PumpFor(() => !c.IsManualBusy, TimeSpan.FromSeconds(5));
+
+                Assert.Null(c.LastError);
+                Assert.Equal(baselineStd + 1, fake.AppliedTargets.Count);
+                var lastStd = fake.AppliedTargets.Last();
+                Assert.Equal("mode", lastStd.Kind);
+                Assert.Equal("Standard", lastStd.OptionId);
+            }
+            finally
+            {
+                if (tray != null) tray.Dispose();
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static void RunTrayChargeRangeInvalidScenario()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            TrayApplicationContext tray = null;
+            try
+            {
+                var localizer = new Localizer("zh-CN");
+                var fake = new FakeProvider
+                {
+                    VendorKey = "dell",
+                    ControlStyle = LimitControlStyle.ChargeRange,
+                    SupportLevel = SupportLevel.Experimental,
+                    IsControlAvailable = true,
+                    FullTarget = new ProtectionTarget { Kind = "mode", OptionId = "Standard" },
+                    RecommendedTarget = new ProtectionTarget { Kind = "range", StartPercent = 40, StopPercent = 60 },
+                    Snapshot = new ChargeSnapshot
+                    {
+                        CurrentTarget = new ProtectionTarget { Kind = "range", StartPercent = 40, StopPercent = 60 },
+                        Percent = 75,
+                        IsAcOnline = true,
+                        IsChargingNow = true
+                    },
+                    Options = new List<LimitOption>
+                    {
+                        new LimitOption { RegionId = "start-60", Id = "start-60", Title = "60%", Target = new ProtectionTarget { Kind = "range", StartPercent = 60, StopPercent = null } },
+                        new LimitOption { RegionId = "stop-60", Id = "stop-60", Title = "60%", Target = new ProtectionTarget { Kind = "range", StartPercent = null, StopPercent = 60 } }
+                    }
+                };
+                fake.SupportedPredicate = t => t != null && fake.IsControlAvailable
+                    && (!string.Equals(t.Kind, "range", StringComparison.Ordinal) || (t.StartPercent.HasValue && t.StopPercent.HasValue));
+
+                var c = new BatteryCoordinator(fake, new StateStore(Path.Combine(dir, "state.json")), new AppLogger(Path.Combine(dir, "logs")), localizer);
+                PumpUntil(c.InitializeAsync(), TimeSpan.FromSeconds(5));
+
+                tray = new TrayApplicationContext(c, showMainWindowOnStartup: false);
+                PumpFor(() => false, TimeSpan.FromMilliseconds(250));
+                tray.RefreshMenuTexts();
+
+                var start60 = GetTrayOptionItem(tray, fake.Options, "start-60");
+                var countBefore = fake.AppliedTargets.Count;
+                start60.PerformClick();
+                PumpFor(() => string.Equals(c.StatusNotice, localizer.T("ErrorInvalidRangeOrder"), StringComparison.Ordinal) || c.LastError != null, TimeSpan.FromSeconds(3));
+
+                Assert.Equal(countBefore, fake.AppliedTargets.Count);
+                Assert.Equal(localizer.T("ErrorInvalidRangeOrder"), c.StatusNotice);
+                Assert.Null(c.LastError);
+            }
+            finally
+            {
+                if (tray != null) tray.Dispose();
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static void RunFallbackLanguageSwitchScenario()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            MainForm form = null;
+            try
+            {
+                var wmi = new FakeWmiGateway();
+                wmi.SetRows("root\\cimv2", "Win32_Battery", new Dictionary<string, object>
+                {
+                    ["EstimatedChargeRemaining"] = 75u,
+                    ["DesignCapacity"] = 48000u
+                });
+                var shared = new Localizer("zh-CN");
+                var provider = AsusAndFallbackProviderTests.CreateWithSharedLocalizer(wmi, shared);
+                Assert.False(provider.IsControlAvailable);
+
+                var c = new BatteryCoordinator(provider, new StateStore(Path.Combine(dir, "state.json")), new AppLogger(Path.Combine(dir, "logs")), shared);
+                PumpUntil(c.InitializeAsync(), TimeSpan.FromSeconds(5));
+
+                form = new MainForm(c);
+                form.Show();
+                for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(15); }
+
+                var vmField = typeof(MainForm).GetField("_viewModel", BindingFlags.Instance | BindingFlags.NonPublic);
+                var vm0 = vmField.GetValue(form) as DashboardViewModel;
+                Assert.NotNull(vm0);
+                Assert.False(vm0.IsControlAvailable);
+                var zhReason = shared.T("FallbackUnavailableHint");
+                var zhHint = shared.T("FallbackCardHint");
+                Assert.Equal(zhReason, vm0.UnavailableReason);
+                Assert.Equal(zhHint, vm0.ModeHintText);
+
+                PumpUntil(c.UpdateLanguageAsync("en-US"), TimeSpan.FromSeconds(5));
+                form.RefreshFromCoordinator();
+                for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(15); }
+
+                var vm1 = vmField.GetValue(form) as DashboardViewModel;
+                Assert.NotNull(vm1);
+                Assert.Equal("en-US", shared.Language);
+                Assert.Equal(shared.T("AppTitle"), form.Text);
+                Assert.Equal(shared.T("FallbackUnavailableHint"), vm1.UnavailableReason);
+                Assert.Equal(shared.T("FallbackCardHint"), vm1.ModeHintText);
+                Assert.NotEqual(zhReason, vm1.UnavailableReason);
+                Assert.NotEqual(zhHint, vm1.ModeHintText);
+                Assert.DoesNotMatch("[\\u4e00-\\u9fff]", vm1.UnavailableReason);
+                Assert.DoesNotMatch("[\\u4e00-\\u9fff]", vm1.ModeHintText);
+                Assert.False(vm1.CtaEnabled);
+                Assert.False(vm1.TopUpSettingsEnabled);
+                Assert.Empty(wmi.Calls);
+                Assert.Null(c.LastError);
+            }
+            finally
+            {
+                if (form != null) form.Dispose();
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
         private static ToolStripMenuItem GetMenuItem(object owner, string fieldName)
         {
             var field = owner.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);

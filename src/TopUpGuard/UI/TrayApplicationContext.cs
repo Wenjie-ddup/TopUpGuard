@@ -628,11 +628,31 @@ namespace TopUpGuard.UI
                 if (isControlAvailable)
                 {
                     var insertIndex = _menu.Items.IndexOf(_readOnlyMenuItem);
+                    var optionsSnapshot = options.ToArray();
                     for (var i = 0; i < options.Count; i++)
                     {
-                        var capturedTarget = options[i].Target.Clone();
+                        var capturedRegionId = options[i].RegionId;
+                        var capturedTarget = options[i].Target != null ? options[i].Target.Clone() : null;
+                        var capturedOptions = optionsSnapshot;
                         var item = new ToolStripMenuItem(ResolveOptionTitle(options[i])) { CheckOnClick = false };
-                        item.Click += async (s, e) => { await RunMenuCommandAsync(() => _coordinator.RequestApplyTargetAsync(capturedTarget)); };
+                        item.Click += async (s, e) =>
+                        {
+                            if (IsChargeRangePartialSlot(capturedRegionId))
+                            {
+                                var current = _coordinator.LastSnapshot != null ? _coordinator.LastSnapshot.CurrentTarget : null;
+                                var combined = DashboardLayout.TryBuildRangeTarget(capturedRegionId, current, capturedOptions);
+                                if (combined == null)
+                                {
+                                    _coordinator.ReportLocalNotice(L.T("ErrorInvalidRangeOrder"), false);
+                                    return;
+                                }
+                                await RunMenuCommandAsync(() => _coordinator.RequestApplyTargetAsync(combined.Clone()));
+                                return;
+                            }
+
+                            if (capturedTarget == null) return;
+                            await RunMenuCommandAsync(() => _coordinator.RequestApplyTargetAsync(capturedTarget));
+                        };
                         _menu.Items.Insert(insertIndex + i, item);
                         _dynamicOptionItems.Add(item);
                         _dynamicBoundRegionIds.Add(options[i].RegionId);
@@ -648,7 +668,7 @@ namespace TopUpGuard.UI
                     var opt = options[i];
                     var item = _dynamicOptionItems[i];
                     item.Text = ResolveOptionTitle(opt);
-                    item.Checked = !sessionActive && opt.Target != null && snapshot.CurrentTarget != null && opt.Target.Equals(snapshot.CurrentTarget);
+                    item.Checked = ComputeTrayOptionChecked(opt, snapshot, sessionActive);
                 }
             }
             else
@@ -659,6 +679,37 @@ namespace TopUpGuard.UI
             }
 
             _optionsSeparator.Visible = _dynamicOptionItems.Count > 0 || !isControlAvailable;
+        }
+
+        private bool IsChargeRangePartialSlot(string regionId)
+        {
+            if (string.IsNullOrEmpty(regionId)) return false;
+            if (!regionId.StartsWith("stop-", StringComparison.Ordinal) && !regionId.StartsWith("start-", StringComparison.Ordinal)) return false;
+            return SafeProviderStyle() == LimitControlStyle.ChargeRange;
+        }
+
+        private LimitControlStyle SafeProviderStyle()
+        {
+            try { return _coordinator.Provider != null ? _coordinator.Provider.ControlStyle : LimitControlStyle.OptionPills; }
+            catch { return LimitControlStyle.OptionPills; }
+        }
+
+        private bool ComputeTrayOptionChecked(LimitOption opt, ChargeSnapshot snapshot, bool sessionActive)
+        {
+            if (opt == null || sessionActive || snapshot == null || snapshot.CurrentTarget == null || opt.Target == null) return false;
+            if (IsChargeRangePartialSlot(opt.RegionId))
+            {
+                if (opt.RegionId.StartsWith("stop-", StringComparison.Ordinal))
+                {
+                    return string.Equals(snapshot.CurrentTarget.Kind, "range", StringComparison.Ordinal)
+                        && opt.Target.StopPercent.HasValue
+                        && snapshot.CurrentTarget.StopPercent == opt.Target.StopPercent;
+                }
+                return string.Equals(snapshot.CurrentTarget.Kind, "range", StringComparison.Ordinal)
+                    && opt.Target.StartPercent.HasValue
+                    && snapshot.CurrentTarget.StartPercent == opt.Target.StartPercent;
+            }
+            return opt.Target.Equals(snapshot.CurrentTarget);
         }
 
         private static string ResolveOptionTitle(LimitOption opt)
@@ -734,6 +785,20 @@ namespace TopUpGuard.UI
         private static Color ResolveTrayColor(ChargeSnapshot snapshot, PolicyState state)
         {
             if (state != null && state.TemporarySession != null) return Color.FromArgb(56, 189, 248);
+            var target = snapshot != null ? snapshot.CurrentTarget : null;
+            if (target != null)
+            {
+                if (string.Equals(target.Kind, "stop", StringComparison.OrdinalIgnoreCase))
+                {
+                    return target.StopPercent.HasValue && target.StopPercent.Value >= 100
+                        ? Color.FromArgb(251, 191, 36)
+                        : Color.FromArgb(52, 211, 153);
+                }
+                if (string.Equals(target.Kind, "range", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Color.FromArgb(52, 211, 153);
+                }
+            }
             var mode = UiText.LegacyModeOf(snapshot);
             switch (mode)
             {

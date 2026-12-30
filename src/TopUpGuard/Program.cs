@@ -207,7 +207,7 @@ namespace TopUpGuard
                 }
             }
 
-            var fallbackProvider = new FallbackChargeProvider(new SystemManagementWmiGateway());
+            var fallbackProvider = new FallbackChargeProvider(new SystemManagementWmiGateway(), null, localizer);
             return new BatteryCoordinator(fallbackProvider, store, logger, localizer);
         }
 

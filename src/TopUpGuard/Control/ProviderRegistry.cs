@@ -65,7 +65,7 @@ namespace TopUpGuard.Control
                 return fallback;
             }
 
-            return CreateFallback(wmi);
+            return CreateFallback(wmi, localizer);
         }
 
         public static IReadOnlyList<IChargeControlProvider> CreateDefaultCandidates(IWmiGateway wmi = null, ILocalizer localizer = null)
@@ -94,9 +94,9 @@ namespace TopUpGuard.Control
             return null;
         }
 
-        private static IChargeControlProvider CreateFallback(IWmiGateway wmi)
+        private static IChargeControlProvider CreateFallback(IWmiGateway wmi, ILocalizer localizer = null)
         {
-            return new FallbackChargeProvider(wmi);
+            return new FallbackChargeProvider(wmi, null, localizer);
         }
     }
 }

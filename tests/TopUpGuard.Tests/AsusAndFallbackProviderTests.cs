@@ -460,6 +460,72 @@ namespace TopUpGuard.Tests
             Assert.Empty(wmi.Calls);
         }
 
+        public static FallbackChargeProvider CreateWithSharedLocalizer(IWmiGateway wmi, ILocalizer localizer)
+        {
+            return new FallbackChargeProvider(wmi, acOnlineProvider: () => true, localizer: localizer);
+        }
+
+        [Fact]
+        public void FallbackProvider_WithSharedLocalizer_SwitchesCardHintAndReasonBetweenZhAndEn()
+        {
+            var wmi = new FakeWmiGateway();
+            wmi.SetRows(NS_CIMV2, "Win32_Battery", new Dictionary<string, object>
+            {
+                ["EstimatedChargeRemaining"] = 73u,
+                ["DesignCapacity"] = 48000u
+            });
+            var shared = new Localizer("zh-CN");
+            var p = CreateWithSharedLocalizer(wmi, shared);
+
+            Assert.False(p.IsControlAvailable);
+            Assert.Equal(SupportLevel.ReadOnly, p.SupportLevel);
+            var zhHint = p.GetCardHintText();
+            var zhReason = p.GetUnavailableReasonText();
+            Assert.Equal(shared.T("FallbackCardHint"), zhHint);
+            Assert.Equal(shared.T("FallbackUnavailableHint"), zhReason);
+
+            shared.ApplyPreference("en-US");
+            var enHint = p.GetCardHintText();
+            var enReason = p.GetUnavailableReasonText();
+            Assert.Equal(shared.T("FallbackCardHint"), enHint);
+            Assert.Equal(shared.T("FallbackUnavailableHint"), enReason);
+            Assert.NotEqual(zhHint, enHint);
+            Assert.NotEqual(zhReason, enReason);
+            Assert.DoesNotMatch("[\\u4e00-\\u9fff]", enHint);
+            Assert.DoesNotMatch("[\\u4e00-\\u9fff]", enReason);
+
+            shared.ApplyPreference("zh-CN");
+            Assert.Equal(zhHint, p.GetCardHintText());
+            Assert.Equal(zhReason, p.GetUnavailableReasonText());
+        }
+
+        [Fact]
+        public void ProviderRegistry_SelectFallback_PassesSharedLocalizerToFallbackProvider()
+        {
+            var wmi = new FakeWmiGateway();
+            wmi.SetRows(NS_CIMV2, "Win32_ComputerSystem", new Dictionary<string, object>
+            {
+                ["Manufacturer"] = "Unbranded OEM",
+                ["Model"] = "Generic Model"
+            });
+            wmi.SetRows(NS_CIMV2, "Win32_Battery", new Dictionary<string, object>
+            {
+                ["EstimatedChargeRemaining"] = 61u
+            });
+            var shared = new Localizer("zh-CN");
+
+            var selected = ProviderRegistry.Select(wmi, shared);
+            Assert.IsType<FallbackChargeProvider>(selected);
+            Assert.Equal(shared.T("FallbackUnavailableHint"), selected.GetUnavailableReasonText());
+            Assert.Equal(shared.T("FallbackCardHint"), selected.GetCardHintText());
+
+            shared.ApplyPreference("en-US");
+            Assert.Equal(shared.T("FallbackUnavailableHint"), selected.GetUnavailableReasonText());
+            Assert.Equal(shared.T("FallbackCardHint"), selected.GetCardHintText());
+            Assert.DoesNotMatch("[\\u4e00-\\u9fff]", selected.GetUnavailableReasonText());
+            Assert.DoesNotMatch("[\\u4e00-\\u9fff]", selected.GetCardHintText());
+        }
+
         [Fact]
         public void ProviderRegistry_DefaultFactory_BuildsAllFourRealProviders()
         {

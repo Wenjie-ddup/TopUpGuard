@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -967,84 +966,16 @@ namespace TopUpGuard.UI
 
         private void ExecuteChargeRangeSlotAction(string id)
         {
-            var isStop = id.StartsWith("stop-", StringComparison.Ordinal);
-            var suffix = id.Substring(isStop ? 5 : 6);
-            int pct;
-            if (!int.TryParse(suffix, NumberStyles.Integer, CultureInfo.InvariantCulture, out pct)) return;
-
             var lastSnap = _coordinator.LastSnapshot;
             var current = lastSnap != null ? lastSnap.CurrentTarget : null;
-            var currentIsRange = current != null && string.Equals(current.Kind, "range", StringComparison.Ordinal);
-
-            int? start;
-            int? stop;
-            if (isStop)
-            {
-                stop = pct;
-                start = currentIsRange ? current.StartPercent : null;
-                if (!start.HasValue) start = GetDefaultStartForStop(pct);
-            }
-            else
-            {
-                start = pct;
-                stop = currentIsRange ? current.StopPercent : null;
-                if (!stop.HasValue) stop = GetDefaultStopForStart(pct);
-            }
-
-            if (!start.HasValue || !stop.HasValue
-                || start.Value >= stop.Value
-                || start.Value < 20 || start.Value > 100
-                || stop.Value < 20 || stop.Value > 100)
+            var combined = DashboardLayout.TryBuildRangeTarget(id, current, SafeGetLimitOptions());
+            if (combined == null)
             {
                 _coordinator.ReportLocalNotice(L.T("ErrorInvalidRangeOrder"), false);
                 return;
             }
 
-            _ = SafeApplyTargetAsync(new ProtectionTarget { Kind = "range", StartPercent = start.Value, StopPercent = stop.Value });
-        }
-
-        private int? GetDefaultStartForStop(int stop)
-        {
-            int? best = null;
-            foreach (var s in EnabledPercents("start-"))
-            {
-                if (s < stop && (!best.HasValue || s > best.Value)) best = s;
-            }
-            if (best.HasValue) return best;
-
-            var fallback = Math.Max(20, stop - 10);
-            if (fallback < stop) return fallback;
-            return 40 < stop ? (int?)40 : null;
-        }
-
-        private int? GetDefaultStopForStart(int start)
-        {
-            int? best = null;
-            foreach (var s in EnabledPercents("stop-"))
-            {
-                if (s > start && (!best.HasValue || s < best.Value)) best = s;
-            }
-            if (best.HasValue) return best;
-
-            return start + 10 <= 100 ? (int?)(start + 10) : null;
-        }
-
-        private List<int> EnabledPercents(string prefix)
-        {
-            var list = new List<int>();
-            if (_viewModel != null && _viewModel.Options != null)
-            {
-                foreach (var option in _viewModel.Options)
-                {
-                    if (option == null || string.IsNullOrEmpty(option.RegionId) || !option.RegionId.StartsWith(prefix, StringComparison.Ordinal)) continue;
-                    int value;
-                    if (int.TryParse(option.RegionId.Substring(prefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
-                    {
-                        list.Add(value);
-                    }
-                }
-            }
-            return list;
+            _ = SafeApplyTargetAsync(combined);
         }
 
         private async Task SafeApplyTargetAsync(ProtectionTarget target)
