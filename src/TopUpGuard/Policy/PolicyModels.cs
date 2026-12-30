@@ -1,5 +1,6 @@
 ﻿using System;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 
 namespace TopUpGuard.Policy
 {
@@ -9,6 +10,7 @@ namespace TopUpGuard.Policy
         public DateTimeOffset DeadlineUtc { get; set; }
         public bool RestoreOnFull { get; set; } = true;
         public bool RestoreOnUnplug { get; set; } = true;
+        public ProtectionTarget RestoreTargetSnapshot { get; set; }
     }
 
     public sealed class PolicyState
@@ -16,6 +18,8 @@ namespace TopUpGuard.Policy
         public int Version { get; set; } = 1;
         public bool HasUserPreference { get; set; }
         public ChargeMode DefaultMode { get; set; } = ChargeMode.Conservation;
+        public ProtectionTarget DefaultProtection { get; set; }
+        public string LanguagePreference { get; set; } = "auto";
         public TemporaryTopUpSession TemporarySession { get; set; }
         public DateTimeOffset UpdatedAtUtc { get; set; }
         public string ThemeName { get; set; } = "dark";

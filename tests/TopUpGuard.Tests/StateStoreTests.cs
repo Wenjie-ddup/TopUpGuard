@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Policy;
 using Xunit;
 
@@ -23,13 +24,16 @@ namespace TopUpGuard.Tests
                 Version = 1,
                 HasUserPreference = true,
                 DefaultMode = ChargeMode.Normal,
+                DefaultProtection = new ProtectionTarget { Kind = "range", StartPercent = 50, StopPercent = 80 },
+                LanguagePreference = "zh-CN",
                 UpdatedAtUtc = now.AddMinutes(-5),
                 TemporarySession = new TemporaryTopUpSession
                 {
                     StartedUtc = now,
                     DeadlineUtc = now.AddHours(3),
                     RestoreOnFull = false,
-                    RestoreOnUnplug = true
+                    RestoreOnUnplug = true,
+                    RestoreTargetSnapshot = new ProtectionTarget { Kind = "mode", OptionId = "Storage" }
                 }
             };
 
@@ -45,6 +49,11 @@ namespace TopUpGuard.Tests
             Assert.Equal(original.TemporarySession.DeadlineUtc, loaded.TemporarySession.DeadlineUtc);
             Assert.False(loaded.TemporarySession.RestoreOnFull);
             Assert.True(loaded.TemporarySession.RestoreOnUnplug);
+            Assert.Equal("zh-CN", loaded.LanguagePreference);
+            Assert.NotNull(loaded.DefaultProtection);
+            Assert.True(original.DefaultProtection.Equals(loaded.DefaultProtection));
+            Assert.NotNull(loaded.TemporarySession.RestoreTargetSnapshot);
+            Assert.True(original.TemporarySession.RestoreTargetSnapshot.Equals(loaded.TemporarySession.RestoreTargetSnapshot));
             Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(file), "*.tmp"));
         }
 
@@ -147,6 +156,10 @@ namespace TopUpGuard.Tests
             Assert.Equal(60, loaded.TopUpDurationMinutes);
             Assert.False(loaded.DefaultRestoreOnFull);
             Assert.False(loaded.DefaultRestoreOnUnplug);
+            Assert.Equal("auto", loaded.LanguagePreference);
+            Assert.NotNull(loaded.DefaultProtection);
+            Assert.Equal("mode", loaded.DefaultProtection.Kind);
+            Assert.Equal("Storage", loaded.DefaultProtection.OptionId);
         }
 
         [Fact]

@@ -3,6 +3,8 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.Serialization.Json;
 using System.Threading;
+using TopUpGuard.Battery;
+using TopUpGuard.Control;
 
 namespace TopUpGuard.Policy
 {
@@ -156,7 +158,110 @@ namespace TopUpGuard.Policy
                 state.TemporarySession = null;
             }
 
+            if (state.LanguagePreference != "auto"
+                && state.LanguagePreference != "zh-CN"
+                && state.LanguagePreference != "en-US")
+            {
+                state.LanguagePreference = "auto";
+            }
+
+            if (!IsWellFormedProtection(state.DefaultProtection))
+            {
+                state.DefaultProtection = LegacyTargetFromMode(state.DefaultMode);
+            }
+            else if (state.DefaultProtection.Kind == "range")
+            {
+                var start = Math.Max(20, Math.Min(100, state.DefaultProtection.StartPercent.Value));
+                var stop = Math.Max(20, Math.Min(100, state.DefaultProtection.StopPercent.Value));
+                if (start >= stop)
+                {
+                    state.DefaultProtection = LegacyTargetFromMode(state.DefaultMode);
+                }
+                else
+                {
+                    state.DefaultProtection.StartPercent = start;
+                    state.DefaultProtection.StopPercent = stop;
+                }
+            }
+
+            if (state.TemporarySession != null && state.TemporarySession.RestoreTargetSnapshot == null)
+            {
+                state.TemporarySession.RestoreTargetSnapshot = state.DefaultProtection.Clone();
+            }
+
             return state;
+        }
+
+        private static bool IsWellFormedProtection(ProtectionTarget target)
+        {
+            if (target == null || string.IsNullOrEmpty(target.Kind))
+            {
+                return false;
+            }
+
+            if (target.Kind == "mode")
+            {
+                return !string.IsNullOrEmpty(target.OptionId);
+            }
+            if (target.Kind == "range")
+            {
+                return target.StartPercent.HasValue && target.StopPercent.HasValue;
+            }
+            if (target.Kind == "stop")
+            {
+                return target.StopPercent.HasValue;
+            }
+            return false;
+        }
+
+        private static ProtectionTarget LegacyTargetFromMode(ChargeMode mode)
+        {
+            switch (PolicyEngine.SanitizeDefaultMode(mode))
+            {
+                case ChargeMode.Normal:
+                    return new ProtectionTarget { Kind = "mode", OptionId = "Normal" };
+                case ChargeMode.RapidCharge:
+                    return new ProtectionTarget { Kind = "mode", OptionId = "Quick" };
+                default:
+                    return new ProtectionTarget { Kind = "mode", OptionId = "Storage" };
+            }
+        }
+
+        public static bool CopyLegacyStateIfNeeded(string newFilePath, string legacyFilePath = null)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(newFilePath) || File.Exists(newFilePath))
+                {
+                    return false;
+                }
+
+                var source = legacyFilePath ?? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "BatteryCare",
+                    "state.json");
+                if (!File.Exists(source))
+                {
+                    return false;
+                }
+
+                var directory = Path.GetDirectoryName(Path.GetFullPath(newFilePath));
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                File.Copy(source, newFilePath, false);
+                return true;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
         }
 
         private void BackupCorruptFile()

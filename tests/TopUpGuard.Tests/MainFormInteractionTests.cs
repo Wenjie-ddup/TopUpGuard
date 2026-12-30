@@ -203,7 +203,7 @@ namespace TopUpGuard.Tests
             throw new InvalidOperationException("Region not found: " + id);
         }
 
-        private static void PostClick(Control form, System.Drawing.PointF logicalPoint)
+        private static void PostClick(System.Windows.Forms.Control form, System.Drawing.PointF logicalPoint)
         {
             var scaleX = form.ClientSize.Width / DashboardLayout.LogicalWidth;
             var scaleY = form.ClientSize.Height / DashboardLayout.LogicalHeight;
