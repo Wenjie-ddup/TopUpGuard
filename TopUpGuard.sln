@@ -1,0 +1,36 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{E6F3BC19-E716-4FD1-9EBD-79D2EC3A85A1}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TopUpGuard", "src\TopUpGuard\TopUpGuard.csproj", "{7C1F2663-5DDC-4ED1-8AF6-F1F435AB1051}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{C568FD5D-C13E-4F14-B3C6-EA216B14C9D1}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TopUpGuard.Tests", "tests\TopUpGuard.Tests\TopUpGuard.Tests.csproj", "{7FFFDDEA-A7FC-4BD4-AE59-F7DA9AA7E71C}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{7C1F2663-5DDC-4ED1-8AF6-F1F435AB1051}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7C1F2663-5DDC-4ED1-8AF6-F1F435AB1051}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7C1F2663-5DDC-4ED1-8AF6-F1F435AB1051}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7C1F2663-5DDC-4ED1-8AF6-F1F435AB1051}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7FFFDDEA-A7FC-4BD4-AE59-F7DA9AA7E71C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7FFFDDEA-A7FC-4BD4-AE59-F7DA9AA7E71C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7FFFDDEA-A7FC-4BD4-AE59-F7DA9AA7E71C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7FFFDDEA-A7FC-4BD4-AE59-F7DA9AA7E71C}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{7C1F2663-5DDC-4ED1-8AF6-F1F435AB1051} = {E6F3BC19-E716-4FD1-9EBD-79D2EC3A85A1}
+		{7FFFDDEA-A7FC-4BD4-AE59-F7DA9AA7E71C} = {C568FD5D-C13E-4F14-B3C6-EA216B14C9D1}
+	EndGlobalSection
+EndGlobal
