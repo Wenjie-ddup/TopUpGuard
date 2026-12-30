@@ -2,7 +2,7 @@
 
 namespace TopUpGuard.Battery
 {
-    public sealed class BatteryControlException : Exception
+    public class BatteryControlException : Exception
     {
         public BatteryControlException()
         {
