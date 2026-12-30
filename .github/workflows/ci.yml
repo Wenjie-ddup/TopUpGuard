@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Restore
+        run: dotnet restore TopUpGuard.sln
+      - name: Build
+        run: dotnet build TopUpGuard.sln -c Release --no-restore
+      - name: Test
+        run: dotnet test tests/TopUpGuard.Tests/TopUpGuard.Tests.csproj -c Release --no-build -- RunConfiguration.TargetPlatform=x64
+
+  release:
+    needs: build-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build Release
+        run: dotnet build TopUpGuard.sln -c Release
+      - name: Test Release
+        run: dotnet test tests/TopUpGuard.Tests/TopUpGuard.Tests.csproj -c Release --no-build -- RunConfiguration.TargetPlatform=x64
+      - name: Package release zip and SHA256SUMS
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File ./tools/build-release.ps1 -Version "${{ github.ref_name }}"
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" "dist-release/TopUpGuard-${{ github.ref_name }}-win-x64.zip" "dist-release/SHA256SUMS.txt" --title "TopUpGuard ${{ github.ref_name }}" --generate-notes --verify-tag

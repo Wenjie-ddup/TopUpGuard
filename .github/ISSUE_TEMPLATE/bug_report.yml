@@ -1,0 +1,86 @@
+name: Bug report / 问题反馈
+description: Report a problem with TopUpGuard behavior, UI, tray, or startup (反馈运行、界面、托盘或自启问题)
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve TopUpGuard!
+        Please never include BIOS passwords, serial numbers, Windows user names, or full personal paths (`<drive>:\Users\...`) in public issues.
+        请勿在公开 Issue 中粘贴 BIOS 密码、机器序列号或个人账户隐私路径。
+
+  - type: dropdown
+    id: brand
+    attributes:
+      label: Laptop brand / 笔记本品牌
+      options:
+        - lenovo
+        - dell
+        - hp
+        - asus
+        - other
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Public model number / 公开机型型号（非序列号）
+      description: "Example: 21LF (ThinkBook 14 G6+ AHP). Do not enter the serial number. 示例：21LF，切勿填序列号。"
+      placeholder: e.g. 21LF
+    validations:
+      required: false
+
+  - type: input
+    id: app_version
+    attributes:
+      label: TopUpGuard version / 软件版本
+      description: The release tag or zip version, e.g. v1.0.0.
+      placeholder: v1.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: windows_version
+    attributes:
+      label: Windows version / Windows 版本
+      description: For example Windows 11 23H2 x64 (run `winver` to check). Supports only Windows 10/11 x64.
+      placeholder: Windows 11 23H2 x64
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题现象
+      description: Include expected vs actual behavior and relevant tray/menu labels.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics or logs / 诊断与日志（可选）
+      description: |
+        You can attach JSON exported via tray menu "导出适配诊断 (JSON)" / "Export Diagnostics (JSON)".
+        Logs are in `%LOCALAPPDATA%\TopUpGuard\logs\topupguard-yyyyMMdd.log`. Check before pasting and remove any personal paths.
+        可附加「导出适配诊断 (JSON)」导出的文件内容；粘贴日志前请自行确认不含序列号、密码或个人用户名路径。
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy confirmation / 隐私确认
+      options:
+        - label: 我已检查提交内容不包含序列号、密码或个人隐私路径 (I confirmed no serial numbers, passwords, or personal paths are included)
+          required: true

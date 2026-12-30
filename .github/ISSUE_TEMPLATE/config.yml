@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private security vulnerability report / 安全漏洞私密报告
+    url: https://github.com/Wenjie-ddup/TopUpGuard/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories. Do not post passwords or personal data publicly.

@@ -1,0 +1,82 @@
+name: Compatibility report / 兼容性验证报告
+description: Report real-hardware charging control results for your laptop model and BIOS (报告真机充电保护适配验证结果)
+title: "[Compat]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Help move Dell, HP, and ASUS models from **Experimental** toward **Verified**, and grow the compatibility list.
+        A full Verified report covers: write target -> readback -> observe actual charging stop/limit behavior -> reboot and verify persistence.
+        Public model numbers (such as `21LF`) are welcome, but **never** post serial numbers or any passwords.
+
+  - type: dropdown
+    id: vendor
+    attributes:
+      label: Brand / 品牌
+      options:
+        - lenovo
+        - dell
+        - hp
+        - asus
+        - other
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Model / 机型公开型号
+      description: Public model identifier (e.g. 21LF or machine model name), NOT the serial number. 公开机型型号（如 21LF），非序列号。
+      placeholder: e.g. 21LF
+    validations:
+      required: true
+
+  - type: input
+    id: bios_version
+    attributes:
+      label: BIOS version / BIOS 版本
+      description: "Example: SMBIOSBIOSVersion from `Win32_BIOS`, e.g. N3AETxxW or vendor version string (no serial numbers)."
+      placeholder: e.g. 1.xx / Nxxxx
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result / 验证结果
+      description: works-as-expected = works fully; partly = partial limits/features; not-working = failed to apply or not effective; read-only = app offers read-only status only.
+      options:
+        - works-as-expected
+        - partly
+        - not-working
+        - read-only
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and observed behavior / 验证步骤与现象
+      description: Describe target applied, readback result, whether battery charging actually stopped/limited, reboot persistence, and any BIOS password / PendingReboot / Lenovo PC Manager notes.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized diagnostic JSON / 脱敏诊断 JSON
+      render: json
+      description: |
+        Paste the JSON produced by tray menu 「导出适配诊断 (JSON)」 / "Export Diagnostics (JSON)" (also mentioned in docs as 导出适配诊断).
+        The exporter filters out serial numbers and password settings, but ALWAYS review before posting. 切勿粘贴序列号或任何密码！
+      placeholder: '{"app": {...}, "system": {...}}'
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: no_serial_password_confirm
+    attributes:
+      label: Privacy check / 隐私确认
+      options:
+        - label: 我已检查粘贴内容不包含序列号和个人密码 (I checked that the content contains no serial number or personal password)
+          required: true
