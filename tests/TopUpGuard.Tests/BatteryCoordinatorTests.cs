@@ -1039,6 +1039,60 @@ namespace TopUpGuard.Tests
         }
 
         [Fact]
+        public async Task Startup_FullTargetMissingWithActiveSession_UsesUnifiedRestoreNoticeAndFiresAutoRestoredOnce()
+        {
+            var file = NextFile();
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation,
+                TemporarySession = new TemporaryTopUpSession
+                {
+                    StartedUtc = FixedNow,
+                    DeadlineUtc = FixedNow.AddHours(2),
+                    RestoreOnFull = true,
+                    RestoreOnUnplug = true,
+                    RestoreTargetSnapshot = ModeTarget("Storage")
+                }
+            });
+            var fake = NewLenovoFake(ModeTarget("Normal"), percent: 50);
+            fake.FullTarget = null;
+            var store = new StateStore(file);
+            var c = NewCoordinator(fake, file, store: store, clock: () => FixedNow);
+
+            var fired = new List<string>();
+            var notices = new List<string>();
+            c.AutoRestored += (r, n) =>
+            {
+                lock (fired)
+                {
+                    fired.Add(r);
+                    notices.Add(n);
+                }
+            };
+
+            await c.InitializeAsync();
+
+            Assert.Equal("topup-restore-unsupported", c.LastDecision.Reason);
+            Assert.Null(c.State.TemporarySession);
+            Assert.Null(store.Load().TemporarySession);
+            Assert.Null(c.LastError);
+            Assert.False(c.IsInCooldown);
+            Assert.Single(fake.AppliedTargets);
+            Assert.True(ModeTarget("Storage").Equals(fake.AppliedTargets[0]));
+
+            var expectedNotice = c.Localizer.F("AutoRestoreTimeout", c.Localizer.T("ModeStorageTitle"));
+            Assert.Single(fired);
+            Assert.Equal("topup-restore-unsupported", fired[0]);
+            Assert.Equal(expectedNotice, notices[0]);
+            Assert.Equal(expectedNotice, c.StatusNotice);
+
+            await c.TickAsync();
+            Assert.Single(fired);
+        }
+
+        [Fact]
         public async Task CacheReadbackOnly_AppendedToStatusNoticeWithoutBreakingPendingExactNotice()
         {
             var file = NextFile();

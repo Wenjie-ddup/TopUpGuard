@@ -273,7 +273,7 @@ namespace TopUpGuard.Policy
                 if (full == null)
                 {
                     state.TemporarySession = null;
-                    return BuildRestoreDecision(state, session, snap, provider, "topup-timeout", nowUtc);
+                    return BuildRestoreDecision(state, session, snap, provider, "topup-restore-unsupported", nowUtc);
                 }
 
                 if (snap.CurrentTarget == null || snap.CurrentTarget.Equals(full))
@@ -379,7 +379,7 @@ namespace TopUpGuard.Policy
 
             if (snapshot.CurrentTarget == null)
             {
-                return Finish(state, null, "target-read-unknown", sanitizedChanged, nowUtc);
+                return Finish(state, null, "steady", sanitizedChanged, nowUtc);
             }
 
             if (state.DefaultProtection == null || snapshot.CurrentTarget.Equals(state.DefaultProtection))

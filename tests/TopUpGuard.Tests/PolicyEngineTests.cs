@@ -418,6 +418,110 @@ namespace TopUpGuard.Tests
         }
 
         [Fact]
+        public void OnTick_RespectExternalTrue_NonSessionNullCurrentTarget_ReturnsSteadyReason()
+        {
+            var provider = DefaultProvider();
+            var state = new PolicyState
+            {
+                HasUserPreference = true,
+                RespectExternalModeChange = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            };
+            var snap = new ChargeSnapshot { CurrentTarget = null, BlockWritesForUnknownState = false, IsAcOnline = true, Percent = 50 };
+
+            var d = PolicyEngine.OnTick(state, snap, ModeTarget("Storage"), provider, NowUtc);
+
+            Assert.Equal("steady", d.Reason);
+            Assert.Null(d.Target);
+            Assert.False(d.StateChanged);
+            Assert.True(state.DefaultProtection.Equals(ModeTarget("Storage")));
+            Assert.Null(state.TemporarySession);
+
+            var guardState = new PolicyState
+            {
+                HasUserPreference = true,
+                RespectExternalModeChange = false,
+                DefaultProtection = ModeTarget("Storage")
+            };
+            var guardD = PolicyEngine.OnTick(guardState, snap, ModeTarget("Storage"), provider, NowUtc);
+            Assert.Equal("target-read-unknown", guardD.Reason);
+            Assert.Null(guardD.Target);
+            Assert.False(guardD.StateChanged);
+        }
+
+        [Fact]
+        public void OnStartup_ActiveSessionNullFullTarget_UsesTopUpRestoreUnsupportedAndOnTickKeepsTimeout()
+        {
+            var provider = DefaultProvider();
+            provider.FullTarget = null;
+
+            var startupState = new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation,
+                TemporarySession = new TemporaryTopUpSession
+                {
+                    StartedUtc = NowUtc,
+                    DeadlineUtc = NowUtc.AddHours(1),
+                    RestoreOnFull = true,
+                    RestoreOnUnplug = true,
+                    RestoreTargetSnapshot = ModeTarget("Quick")
+                }
+            };
+            var expectedRestore = PolicyEngine.ResolveRestoreTarget(startupState.TemporarySession, startupState, provider);
+
+            var dNormal = PolicyEngine.OnStartup(startupState, Snap(ModeTarget("Normal")), provider, NowUtc);
+
+            Assert.Equal("topup-restore-unsupported", dNormal.Reason);
+            Assert.Null(startupState.TemporarySession);
+            Assert.NotNull(dNormal.Target);
+            Assert.True(dNormal.Target.Equals(expectedRestore));
+            Assert.True(dNormal.Target.Equals(ModeTarget("Quick")));
+            Assert.True(dNormal.StateChanged);
+            Assert.True(startupState.DefaultProtection.Equals(ModeTarget("Storage")));
+
+            var nullCurrentState = new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation,
+                TemporarySession = new TemporaryTopUpSession
+                {
+                    StartedUtc = NowUtc,
+                    DeadlineUtc = NowUtc.AddHours(1),
+                    RestoreOnFull = true,
+                    RestoreOnUnplug = true,
+                    RestoreTargetSnapshot = ModeTarget("Quick")
+                }
+            };
+            var nullCurrentSnap = new ChargeSnapshot { CurrentTarget = null, BlockWritesForUnknownState = false, IsAcOnline = true, Percent = 50 };
+            var dNull = PolicyEngine.OnStartup(nullCurrentState, nullCurrentSnap, provider, NowUtc);
+            Assert.Equal("topup-restore-unsupported", dNull.Reason);
+            Assert.Null(nullCurrentState.TemporarySession);
+            Assert.NotNull(dNull.Target);
+            Assert.True(dNull.Target.Equals(ModeTarget("Quick")));
+
+            var tickState = new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                TemporarySession = new TemporaryTopUpSession
+                {
+                    StartedUtc = NowUtc,
+                    DeadlineUtc = NowUtc.AddHours(1),
+                    RestoreOnFull = true,
+                    RestoreOnUnplug = true,
+                    RestoreTargetSnapshot = ModeTarget("Storage")
+                }
+            };
+            var dTick = PolicyEngine.OnTick(tickState, Snap(ModeTarget("Normal")), ModeTarget("Normal"), provider, NowUtc);
+            Assert.Equal("topup-timeout", dTick.Reason);
+            Assert.Null(tickState.TemporarySession);
+        }
+
+        [Fact]
         public void ResolveRestoreTarget_PriorityAndCloningRules()
         {
             var provider = DefaultProvider();
