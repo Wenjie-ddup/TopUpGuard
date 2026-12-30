@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -8,7 +9,8 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using TopUpGuard.Battery;
+using TopUpGuard.Diagnostics;
+using TopUpGuard.Localization;
 using TopUpGuard.Control;
 using TopUpGuard.Policy;
 using TopUpGuard.Service;
@@ -93,7 +95,7 @@ namespace TopUpGuard.UI
             _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
             _uiThreadId = Environment.CurrentManagedThreadId;
 
-            Text = "电池养护 - 联想充电保护";
+            Text = L.T("AppTitle");
             FormBorderStyle = FormBorderStyle.None;
             ControlBox = false;
             StartPosition = FormStartPosition.Manual;
@@ -158,6 +160,8 @@ namespace TopUpGuard.UI
             ApplyClientSize();
             RebuildFromCoordinatorOnUiThread(forceInvalidate: true);
         }
+
+        private ILocalizer L { get { return _coordinator.Localizer ?? new Localizer("zh-CN"); } }
 
         public event EventHandler HiddenToTrayViaClose;
 
@@ -553,8 +557,6 @@ namespace TopUpGuard.UI
 
             var snap = _coordinator.LastSnapshot ?? new ChargeSnapshot();
             var state = _coordinator.State ?? new PolicyState();
-            var showRapid = true;
-            _regions = DashboardLayout.GetRegions(showRapid);
 
             var effectiveThemeName = (_localPrefInFlight > 0 && !string.IsNullOrEmpty(_desiredThemeName)) ? _desiredThemeName : state.ThemeName;
             var nextPaletteMode = ThemePalette.ParseMode(effectiveThemeName);
@@ -576,6 +578,8 @@ namespace TopUpGuard.UI
             _cacheStartup = StartupRegistration.IsEnabled();
 
             var newVm = BuildViewModel(DateTimeOffset.UtcNow);
+            _regions = DashboardLayout.GetRegions(newVm.BuildControlProfile());
+            Text = L.T("AppTitle");
             UpdateAnimationTargets(newVm);
 
             var changed = forceInvalidate || themeChanged || _viewModel == null || !_viewModel.Equals(newVm);
@@ -601,7 +605,15 @@ namespace TopUpGuard.UI
                 IsManualBusy = busy,
                 StartupEnabled = _cacheStartup,
                 ExportBusy = _exportBusy,
-                NowUtc = now
+                NowUtc = now,
+                ControlStyle = SafeProviderValue(p => p.ControlStyle, LimitControlStyle.OptionPills),
+                SupportLevel = SafeProviderValue(p => p.SupportLevel, SupportLevel.ReadOnly),
+                IsControlAvailable = SafeProviderValue(p => p.IsControlAvailable, false),
+                Options = SafeGetLimitOptions(),
+                FullChargeTargetAvailable = SafeGetFullChargeTarget() != null,
+                CardHintText = SafeGetProviderText(p => p.GetCardHintText()),
+                UnavailableReason = SafeGetProviderText(p => p.GetUnavailableReasonText()),
+                Localizer = L
             });
             if (_localPrefInFlight > 0)
             {
@@ -613,6 +625,29 @@ namespace TopUpGuard.UI
             return vm;
         }
 
+        private T SafeProviderValue<T>(Func<IChargeControlProvider, T> selector, T fallback)
+        {
+            try { return _coordinator.Provider != null ? selector(_coordinator.Provider) : fallback; }
+            catch { return fallback; }
+        }
+
+        private IReadOnlyList<LimitOption> SafeGetLimitOptions()
+        {
+            var options = SafeProviderValue<IReadOnlyList<LimitOption>>(p => p.GetLimitOptions(), null);
+            return options ?? new List<LimitOption>();
+        }
+
+        private ProtectionTarget SafeGetFullChargeTarget()
+        {
+            return SafeProviderValue<ProtectionTarget>(p => p.GetFullChargeTarget(), null);
+        }
+
+        private string SafeGetProviderText(Func<IChargeControlProvider, string> selector)
+        {
+            var text = SafeProviderValue<string>(selector, string.Empty);
+            return text ?? string.Empty;
+        }
+
         private void TickLocalCountdown()
         {
             if (_disposed || IsDisposed || !Visible || WindowState == FormWindowState.Minimized || _cacheState == null || _cacheState.TemporarySession == null)
@@ -622,6 +657,7 @@ namespace TopUpGuard.UI
             }
 
             var next = BuildViewModel(DateTimeOffset.UtcNow);
+            _regions = DashboardLayout.GetRegions(next.BuildControlProfile());
             var changed = _viewModel == null || !_viewModel.Equals(next);
             _viewModel = next;
             if (changed)
@@ -655,6 +691,12 @@ namespace TopUpGuard.UI
 
         private float CurrentSegmentTargetX(DashboardViewModel vm, out float alpha)
         {
+            if (vm.ControlStyle != LimitControlStyle.VendorModes || !vm.IsControlAvailable)
+            {
+                alpha = 0f;
+                return DashboardLayout.SegmentTrack.X + 4f;
+            }
+
             var regionId = vm.SelectedSegment == SegmentOption.Conservation ? "mode-conservation"
                 : vm.SelectedSegment == SegmentOption.Normal ? "mode-normal"
                 : vm.SelectedSegment == SegmentOption.Rapid ? "mode-rapid"
@@ -772,7 +814,15 @@ namespace TopUpGuard.UI
         private bool IsRegionEnabled(string id)
         {
             if (string.IsNullOrEmpty(id) || _viewModel == null) return false;
-            if (id.StartsWith("mode-", StringComparison.Ordinal)) return _viewModel.ModeSelectionEnabled;
+            if (id == "diag-export") return true;
+            if (id.StartsWith("mode-", StringComparison.Ordinal)
+                || id.StartsWith("opt-", StringComparison.Ordinal)
+                || id.StartsWith("stop-", StringComparison.Ordinal)
+                || id.StartsWith("start-", StringComparison.Ordinal)
+                || string.Equals(id, "range-standard", StringComparison.Ordinal))
+            {
+                return _viewModel.ModeSelectionEnabled;
+            }
             if (id.StartsWith("duration-", StringComparison.Ordinal) || id.StartsWith("toggle-", StringComparison.Ordinal)) return _viewModel.TopUpSettingsEnabled;
             if (id == "topup-action") return _viewModel.CtaEnabled && !_topUpClickPending && !_cacheBusy && !_coordinator.IsManualBusy;
             if (id == "report") return !_exportBusy;
@@ -793,23 +843,35 @@ namespace TopUpGuard.UI
         {
             switch (id)
             {
-                case "theme": return "切换深色 / 浅色主题";
+                case "theme": return L.T("TipTheme");
                 case "minimize":
-                case "close": return "隐藏到托盘（后台继续保护电池）";
-                case "mode-conservation": return "日常养护：固件区间约 75%–80%，适合长期插电";
-                case "mode-normal": return "满充模式：一直充到 100%";
-                case "mode-rapid": return "智能快充：充到 100%，速度更快";
+                case "close": return L.T("TipMinimize");
+                case "mode-conservation": return L.T("TipModeConservation");
+                case "mode-normal": return L.T("TipModeNormal");
+                case "mode-rapid": return L.T("TipModeRapid");
                 case "duration-60":
                 case "duration-120":
-                case "duration-180": return "临时充满的最长持续时间，超时自动恢复";
-                case "toggle-full": return "电量达到 99% 视为充满并自动恢复保护";
-                case "toggle-unplug": return "拔掉电源适配器时自动恢复保护，下次插电不超充";
-                case "topup-action": return "临时充满到 100%，满足恢复条件自动切回保护";
-                case "startup": return "随 Windows 登录自动在后台启动";
-                case "report": return "导出 powercfg 电池健康报告并打开";
-                case "logs": return "打开本地诊断日志目录";
-                case "refresh": return "立即重新读取电池与充电状态";
-                default: return string.Empty;
+                case "duration-180": return L.T("TipDuration");
+                case "toggle-full": return L.T("TipToggleFull");
+                case "toggle-unplug": return L.T("TipToggleUnplug");
+                case "topup-action": return L.T("TipTopUpAction");
+                case "startup": return L.T("TipStartup");
+                case "report": return L.T("TipReport");
+                case "logs": return L.T("TipLogs");
+                case "refresh": return L.T("TipRefresh");
+                case "diag-export": return L.T("ExportDiagButton");
+                default:
+                    if (_viewModel != null && _viewModel.Options != null && id != null)
+                    {
+                        foreach (var option in _viewModel.Options)
+                        {
+                            if (option != null && string.Equals(option.RegionId, id, StringComparison.Ordinal) && !string.IsNullOrEmpty(option.Title))
+                            {
+                                return option.Title;
+                            }
+                        }
+                    }
+                    return string.Empty;
             }
         }
 
@@ -825,15 +887,6 @@ namespace TopUpGuard.UI
                     break;
                 case "close":
                     HideToTray(true);
-                    break;
-                case "mode-conservation":
-                    _ = SafeManualModeAsync(ChargeMode.Conservation);
-                    break;
-                case "mode-normal":
-                    _ = SafeManualModeAsync(ChargeMode.Normal);
-                    break;
-                case "mode-rapid":
-                    _ = SafeManualModeAsync(ChargeMode.RapidCharge);
                     break;
                 case "duration-60":
                     _ = SafeTopUpSettingsAsync(60, _viewModel.RestoreOnFullChecked, _viewModel.RestoreOnUnplugChecked);
@@ -868,7 +921,137 @@ namespace TopUpGuard.UI
                 case "refresh":
                     _ = SafeBackgroundTickAsync();
                     break;
+                default:
+                    ExecuteModeCardRegionAction(id);
+                    break;
             }
+        }
+
+        private void ExecuteModeCardRegionAction(string id)
+        {
+            if (string.IsNullOrEmpty(id) || _viewModel == null) return;
+            if (string.Equals(id, "diag-export", StringComparison.Ordinal))
+            {
+                _ = TrayApplicationContext.RunDiagnosticsExportAsync(_coordinator);
+                return;
+            }
+
+            if (!_viewModel.IsControlAvailable || !_viewModel.ModeSelectionEnabled) return;
+
+            DashboardOptionVm option = null;
+            if (_viewModel.Options != null)
+            {
+                foreach (var candidate in _viewModel.Options)
+                {
+                    if (candidate != null && string.Equals(candidate.RegionId, id, StringComparison.Ordinal))
+                    {
+                        option = candidate;
+                        break;
+                    }
+                }
+            }
+            if (option == null) return;
+
+            if (_viewModel.ControlStyle == LimitControlStyle.ChargeRange
+                && (id.StartsWith("stop-", StringComparison.Ordinal) || id.StartsWith("start-", StringComparison.Ordinal)))
+            {
+                ExecuteChargeRangeSlotAction(id);
+                return;
+            }
+
+            if (option.Target != null)
+            {
+                _ = SafeApplyTargetAsync(option.Target.Clone());
+            }
+        }
+
+        private void ExecuteChargeRangeSlotAction(string id)
+        {
+            var isStop = id.StartsWith("stop-", StringComparison.Ordinal);
+            var suffix = id.Substring(isStop ? 5 : 6);
+            int pct;
+            if (!int.TryParse(suffix, NumberStyles.Integer, CultureInfo.InvariantCulture, out pct)) return;
+
+            var lastSnap = _coordinator.LastSnapshot;
+            var current = lastSnap != null ? lastSnap.CurrentTarget : null;
+            var currentIsRange = current != null && string.Equals(current.Kind, "range", StringComparison.Ordinal);
+
+            int? start;
+            int? stop;
+            if (isStop)
+            {
+                stop = pct;
+                start = currentIsRange ? current.StartPercent : null;
+                if (!start.HasValue) start = GetDefaultStartForStop(pct);
+            }
+            else
+            {
+                start = pct;
+                stop = currentIsRange ? current.StopPercent : null;
+                if (!stop.HasValue) stop = GetDefaultStopForStart(pct);
+            }
+
+            if (!start.HasValue || !stop.HasValue
+                || start.Value >= stop.Value
+                || start.Value < 20 || start.Value > 100
+                || stop.Value < 20 || stop.Value > 100)
+            {
+                _coordinator.ReportLocalNotice(L.T("ErrorInvalidRangeOrder"), false);
+                return;
+            }
+
+            _ = SafeApplyTargetAsync(new ProtectionTarget { Kind = "range", StartPercent = start.Value, StopPercent = stop.Value });
+        }
+
+        private int? GetDefaultStartForStop(int stop)
+        {
+            int? best = null;
+            foreach (var s in EnabledPercents("start-"))
+            {
+                if (s < stop && (!best.HasValue || s > best.Value)) best = s;
+            }
+            if (best.HasValue) return best;
+
+            var fallback = Math.Max(20, stop - 10);
+            if (fallback < stop) return fallback;
+            return 40 < stop ? (int?)40 : null;
+        }
+
+        private int? GetDefaultStopForStart(int start)
+        {
+            int? best = null;
+            foreach (var s in EnabledPercents("stop-"))
+            {
+                if (s > start && (!best.HasValue || s < best.Value)) best = s;
+            }
+            if (best.HasValue) return best;
+
+            return start + 10 <= 100 ? (int?)(start + 10) : null;
+        }
+
+        private List<int> EnabledPercents(string prefix)
+        {
+            var list = new List<int>();
+            if (_viewModel != null && _viewModel.Options != null)
+            {
+                foreach (var option in _viewModel.Options)
+                {
+                    if (option == null || string.IsNullOrEmpty(option.RegionId) || !option.RegionId.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                    int value;
+                    if (int.TryParse(option.RegionId.Substring(prefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                    {
+                        list.Add(value);
+                    }
+                }
+            }
+            return list;
+        }
+
+        private async Task SafeApplyTargetAsync(ProtectionTarget target)
+        {
+            if (target == null) return;
+            try { await _coordinator.RequestApplyTargetAsync(target); }
+            catch (Exception ex) { _coordinator.ReportLocalNotice(L.F("NoticeSwitchFailedFormat", ex.Message), true); }
         }
 
         private async Task SafeThemeSwitchAsync()
@@ -883,7 +1066,7 @@ namespace TopUpGuard.UI
             }
             catch (Exception ex)
             {
-                _coordinator.ReportLocalNotice("主题切换失败：" + ex.Message, true);
+                _coordinator.ReportLocalNotice(L.F("NoticeThemeFailedFormat", ex.Message), true);
             }
             finally
             {
@@ -894,22 +1077,6 @@ namespace TopUpGuard.UI
                     _desiredThemeName = null;
                     RefreshFromCoordinator();
                 }
-            }
-        }
-
-        private async Task SafeManualModeAsync(ChargeMode mode)
-        {
-            try { await _coordinator.RequestApplyTargetAsync(ToLenovoModeTarget(mode)); }
-            catch (Exception ex) { _coordinator.ReportLocalNotice("切换失败：" + ex.Message, true); }
-        }
-
-        private static ProtectionTarget ToLenovoModeTarget(ChargeMode mode)
-        {
-            switch (mode)
-            {
-                case ChargeMode.Conservation: return new ProtectionTarget { Kind = "mode", OptionId = "Storage" };
-                case ChargeMode.RapidCharge: return new ProtectionTarget { Kind = "mode", OptionId = "Quick" };
-                default: return new ProtectionTarget { Kind = "mode", OptionId = "Normal" };
             }
         }
 
@@ -925,12 +1092,12 @@ namespace TopUpGuard.UI
                 var ok = await _coordinator.UpdateTopUpSettingsAsync(minutes, rf, ru);
                 if (!ok && _coordinator.State.TemporarySession != null)
                 {
-                    _coordinator.ReportLocalNotice("临时充满进行中，参数已锁定", false);
+                    _coordinator.ReportLocalNotice(L.T("NoticeSettingsLocked"), false);
                 }
             }
             catch (Exception ex)
             {
-                _coordinator.ReportLocalNotice("设置保存失败：" + ex.Message, true);
+                _coordinator.ReportLocalNotice(L.F("NoticeSettingsSaveFailedFormat", ex.Message), true);
             }
             finally
             {
@@ -955,7 +1122,7 @@ namespace TopUpGuard.UI
             }
             catch (Exception ex)
             {
-                _coordinator.ReportLocalNotice("操作失败：" + ex.Message, true);
+                _coordinator.ReportLocalNotice(L.F("NoticeOperationFailedFormat", ex.Message), true);
             }
             finally
             {
@@ -971,11 +1138,11 @@ namespace TopUpGuard.UI
             try
             {
                 await Task.Run(() => BatteryReportExporter.ExportAndOpen());
-                _coordinator.ReportLocalNotice("电池报告已导出并打开");
+                _coordinator.ReportLocalNotice(L.T("NoticeReportExported"));
             }
             catch (Exception ex)
             {
-                _coordinator.ReportLocalNotice("导出电池报告失败：" + ex.Message, true);
+                _coordinator.ReportLocalNotice(L.F("NoticeReportFailedFormat", ex.Message), true);
             }
             finally
             {
@@ -990,11 +1157,11 @@ namespace TopUpGuard.UI
             {
                 var next = !StartupRegistration.IsEnabled();
                 StartupRegistration.SetEnabled(next, Application.ExecutablePath);
-                _coordinator.ReportLocalNotice(next ? "已开启开机自动启动" : "已关闭开机自动启动");
+                _coordinator.ReportLocalNotice(next ? L.T("NoticeStartupEnabled") : L.T("NoticeStartupDisabled"));
             }
             catch (Exception ex)
             {
-                _coordinator.ReportLocalNotice("开机自启设置失败：" + ex.Message, true);
+                _coordinator.ReportLocalNotice(L.F("NoticeStartupFailedFormat", ex.Message), true);
             }
             RebuildFromCoordinatorOnUiThread(forceInvalidate: false);
         }
@@ -1003,13 +1170,13 @@ namespace TopUpGuard.UI
         {
             try
             {
-                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BatteryCare", "logs");
+                var dir = AppLogger.DefaultDirectoryPath;
                 Directory.CreateDirectory(dir);
                 Process.Start("explorer.exe", "\"" + dir + "\"");
             }
             catch (Exception ex)
             {
-                _coordinator.ReportLocalNotice("打开日志目录失败：" + ex.Message, true);
+                _coordinator.ReportLocalNotice(L.F("NoticeOpenLogsFailedFormat", ex.Message), true);
             }
         }
 
@@ -1068,8 +1235,8 @@ namespace TopUpGuard.UI
                 VectorIcons.Draw(g, "bolt", new RectangleF(23.5f, 20f, 17f, 18f), Color.White);
             }
 
-            DrawText(g, "电池养护", _palette.TitleFont, _palette.TextPrimary, new RectangleF(55f, 11f, 220f, 26f), FormatLeft);
-            DrawText(g, "联想电池健康管理", _palette.TinyFont, _palette.TextMuted, new RectangleF(56f, 37f, 220f, 15f), FormatLeft);
+            DrawText(g, L.T("AppHeaderTitle"), _palette.TitleFont, _palette.TextPrimary, new RectangleF(55f, 11f, 220f, 26f), FormatLeft);
+            DrawText(g, L.T("AppSubtitle"), _palette.TinyFont, _palette.TextMuted, new RectangleF(56f, 37f, 220f, 15f), FormatLeft);
 
             DrawHeaderButton(g, "theme", _viewModel != null && _viewModel.ThemeIsDark ? "sun" : "moon", false);
             DrawHeaderButton(g, "minimize", "minus", false);
@@ -1134,7 +1301,7 @@ namespace TopUpGuard.UI
             var cy = ring.Y + ring.Height / 2f;
             var percentDisplay = vm.PercentText == "--" ? "--" : vm.PercentText + "%";
             DrawText(g, percentDisplay, _palette.RingPercentFont, _palette.TextPrimary, new RectangleF(ring.X, cy - 28f, ring.Width, 42f), FormatCenterPlain);
-            DrawText(g, "当前电量", _palette.TinyFont, _palette.TextMuted, new RectangleF(ring.X, cy + 20f, ring.Width, 18f), FormatCenterPlain);
+            DrawText(g, L.T("CurrentChargeLabel"), _palette.TinyFont, _palette.TextMuted, new RectangleF(ring.X, cy + 20f, ring.Width, 18f), FormatCenterPlain);
 
             var toneAlpha = _palette.Mode == PaletteMode.Dark ? 34 : 26;
             var badgeText = vm.BadgeText;
@@ -1162,12 +1329,18 @@ namespace TopUpGuard.UI
 
         private void DrawModeCard(Graphics g)
         {
+            if (_viewModel != null && (_viewModel.ControlStyle != LimitControlStyle.VendorModes || !_viewModel.IsControlAvailable))
+            {
+                ModeCardRenderer.Draw(g, _viewModel, _regions, _palette, _hoverRegionId, _pressedRegionId);
+                return;
+            }
+
             FillCard(g, DashboardLayout.ModeCard, 16f);
             if (_viewModel == null) return;
             var vm = _viewModel;
 
-            DrawText(g, "充电模式", _palette.SectionFont, _palette.TextPrimary, new RectangleF(32f, 264f, 200f, 20f), FormatLeft);
-            DrawText(g, "固件档位", _palette.TinyFont, _palette.TextMuted, new RectangleF(300f, 266f, 118f, 18f), FormatRight);
+            DrawText(g, L.T("ModeCardTitle"), _palette.SectionFont, _palette.TextPrimary, new RectangleF(32f, 264f, 225f, 20f), FormatLeft);
+            DrawText(g, vm.ModeCardTopRightText, _palette.TinyFont, _palette.TextMuted, new RectangleF(262f, 266f, 156f, 18f), FormatRight);
 
             var track = DashboardLayout.SegmentTrack;
             FillRounded(g, track, 13f, _palette.SegmentTrackBg);
@@ -1211,15 +1384,15 @@ namespace TopUpGuard.UI
             Color accent;
             if (id == "mode-conservation")
             {
-                icon = "leaf"; title = "日常养护"; sub = "75–80%"; accent = _palette.AccentGreen;
+                icon = "leaf"; title = L.T("ModeStorageTitle"); sub = L.T("ModeStorageBandSubtitle"); accent = _palette.AccentGreen;
             }
             else if (id == "mode-normal")
             {
-                icon = "plug"; title = "满充模式"; sub = "100%"; accent = _palette.AccentAmber;
+                icon = "plug"; title = L.T("ModeNormalTitle"); sub = "100%"; accent = _palette.AccentAmber;
             }
             else
             {
-                icon = "bolt"; title = "智能快充"; sub = "极速"; accent = _palette.AccentIndigo;
+                icon = "bolt"; title = L.T("ModeQuickTitle"); sub = L.T("ModeQuickSub"); accent = _palette.AccentIndigo;
             }
 
             var fg = selected ? accent : (vm.ModeSelectionEnabled ? _palette.TextSecondary : _palette.TextMuted);
@@ -1238,16 +1411,16 @@ namespace TopUpGuard.UI
             var vm = _viewModel;
             var settingsEnabled = vm.TopUpSettingsEnabled;
 
-            DrawText(g, "临时充满", _palette.SectionFont, _palette.TextPrimary, new RectangleF(32f, 425f, 200f, 20f), FormatLeft);
-            DrawText(g, "开会 / 外出", _palette.TinyFont, _palette.TextMuted, new RectangleF(300f, 428f, 118f, 16f), FormatRight);
+            DrawText(g, L.T("TopUpLabel"), _palette.SectionFont, _palette.TextPrimary, new RectangleF(32f, 425f, 200f, 20f), FormatLeft);
+            DrawText(g, L.T("TopUpScenarioHint"), _palette.TinyFont, _palette.TextMuted, new RectangleF(300f, 428f, 118f, 16f), FormatRight);
 
-            DrawText(g, "自动恢复时限", _palette.BodyFont, settingsEnabled ? _palette.TextSecondary : _palette.TextMuted, new RectangleF(32f, 456f, 180f, 20f), FormatLeft);
-            DrawDurationPill(g, "duration-60", "1 小时", 60, vm);
-            DrawDurationPill(g, "duration-120", "2 小时", 120, vm);
-            DrawDurationPill(g, "duration-180", "3 小时", 180, vm);
+            DrawText(g, L.T("DurationLimitLabel"), _palette.BodyFont, settingsEnabled ? _palette.TextSecondary : _palette.TextMuted, new RectangleF(32f, 456f, 180f, 20f), FormatLeft);
+            DrawDurationPill(g, "duration-60", L.F("DurationHoursShort", 1), 60, vm);
+            DrawDurationPill(g, "duration-120", L.F("DurationHoursShort", 2), 120, vm);
+            DrawDurationPill(g, "duration-180", L.F("DurationHoursShort", 3), 180, vm);
 
-            DrawToggleRow(g, "toggle-full", "充到 ≥99% 视为充满后自动恢复", _fullAnim, vm.RestoreOnFullChecked, settingsEnabled);
-            DrawToggleRow(g, "toggle-unplug", "拔掉电源后自动恢复", _unplugAnim, vm.RestoreOnUnplugChecked, settingsEnabled);
+            DrawToggleRow(g, "toggle-full", L.T("ToggleFullLabel"), _fullAnim, vm.RestoreOnFullChecked, settingsEnabled);
+            DrawToggleRow(g, "toggle-unplug", L.T("ToggleUnplugLabel"), _unplugAnim, vm.RestoreOnUnplugChecked, settingsEnabled);
 
             DrawCountdownStrip(g, vm);
             DrawCta(g, vm);
@@ -1340,7 +1513,7 @@ namespace TopUpGuard.UI
         private void DrawCta(Graphics g, DashboardViewModel vm)
         {
             var r = FindRegionRect("topup-action");
-            var isBusyText = vm.CtaText != null && vm.CtaText.Contains("正在写入");
+            var isBusyText = string.Equals(vm.CtaText, L.T("TopUpBusyCta"), StringComparison.Ordinal);
             var hover = _hoverRegionId == "topup-action" && vm.CtaEnabled;
             var pressed = _pressedRegionId == "topup-action" && vm.CtaEnabled;
 
@@ -1349,7 +1522,7 @@ namespace TopUpGuard.UI
                 FillRounded(g, r, 11f, Color.FromArgb(_palette.Mode == PaletteMode.Dark ? 36 : 22, _palette.AccentCoral));
                 StrokeRounded(g, r, 11f, Color.FromArgb(170, _palette.AccentCoral), 1.3f);
             }
-            else if (!vm.CtaEnabled && !(vm.CtaText != null && vm.CtaText.Contains("正在写入")))
+            else if (!vm.CtaEnabled && !isBusyText)
             {
                 FillRounded(g, r, 11f, _palette.SegmentTrackBg);
             }
@@ -1420,11 +1593,11 @@ namespace TopUpGuard.UI
             if (startupHover) FillRounded(g, startupRect, 8f, Color.FromArgb(35, _palette.CardBorder));
             var miniTrack = new RectangleF(startupRect.X + 2f, startupRect.Y + 8.5f, 26f, 15f);
             DrawMiniSwitch(g, miniTrack, _startupAnim, _viewModel != null && _viewModel.StartupChecked);
-            DrawText(g, "开机自启", _palette.SmallFont, _palette.TextPrimary, new RectangleF(miniTrack.Right + 7f, startupRect.Y, 72f, startupRect.Height), FormatLeft);
+            DrawText(g, L.T("FooterStartupShort"), _palette.SmallFont, _palette.TextPrimary, new RectangleF(miniTrack.Right + 7f, startupRect.Y, 72f, startupRect.Height), FormatLeft);
 
-            DrawGhostButton(g, "report", "doc", "报告", _viewModel != null && _viewModel.FooterActionsEnabled);
-            DrawGhostButton(g, "logs", "folder", "日志", true);
-            DrawGhostButton(g, "refresh", "refresh", "刷新", true);
+            DrawGhostButton(g, "report", "doc", L.T("FooterReport"), _viewModel != null && _viewModel.FooterActionsEnabled);
+            DrawGhostButton(g, "logs", "folder", L.T("FooterLogs"), true);
+            DrawGhostButton(g, "refresh", "refresh", L.T("FooterRefresh"), true);
         }
 
         private void DrawMiniSwitch(Graphics g, RectangleF track, float anim, bool isOn)
@@ -1478,11 +1651,16 @@ namespace TopUpGuard.UI
 
         private float FindFirstModeWidth()
         {
+            var modeCount = 0;
+            float? firstWidth = null;
             foreach (var r in _regions)
             {
-                if (r.Id == "mode-conservation") return r.Bounds.Width;
+                if (!r.Id.StartsWith("mode-", StringComparison.Ordinal)) continue;
+                if (!firstWidth.HasValue) firstWidth = r.Bounds.Width;
+                modeCount++;
             }
-            return (DashboardLayout.SegmentTrack.Width - 8f) / 3f;
+            if (firstWidth.HasValue) return firstWidth.Value;
+            return (DashboardLayout.SegmentTrack.Width - 8f) / Math.Max(1, modeCount);
         }
 
         private Color SelectedSegmentTone(SegmentOption option)

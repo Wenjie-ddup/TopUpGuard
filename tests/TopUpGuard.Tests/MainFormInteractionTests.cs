@@ -1,6 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,13 +10,16 @@ using System.Windows.Forms;
 using TopUpGuard.Battery;
 using TopUpGuard.Control;
 using TopUpGuard.Diagnostics;
+using TopUpGuard.Localization;
 using TopUpGuard.Policy;
 using TopUpGuard.Service;
+using TopUpGuard.Tests.Fakes;
 using TopUpGuard.UI;
 using Xunit;
 
 namespace TopUpGuard.Tests
 {
+    [Collection("DiagnosticExporterHooks")]
     public sealed class MainFormInteractionTests
     {
         [Fact]
@@ -90,7 +95,7 @@ namespace TopUpGuard.Tests
                 form.Show();
                 for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(15); }
 
-                var center = RegionCenter("toggle-full");
+                var center = RegionCenter(form, "toggle-full");
                 PostClick(form, center);
                 PostClick(form, center);
 
@@ -130,7 +135,7 @@ namespace TopUpGuard.Tests
                 form.Show();
                 for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(15); }
 
-                PostClick(form, RegionCenter("toggle-full"));
+                PostClick(form, RegionCenter(form, "toggle-full"));
                 for (var i = 0; i < 80; i++) { Application.DoEvents(); Thread.Sleep(25); }
 
                 Assert.Contains("保存", c.StatusNotice);
@@ -163,7 +168,7 @@ namespace TopUpGuard.Tests
                 form.Show();
                 for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(15); }
 
-                var ctaCenter = RegionCenter("topup-action");
+                var ctaCenter = RegionCenter(form, "topup-action");
                 PostClick(form, ctaCenter);
                 PumpUntilCondition(() => c.State.TemporarySession != null && !fake.WriteInFlight && !c.IsManualBusy, TimeSpan.FromSeconds(5));
                 Thread.Sleep(80);
@@ -192,9 +197,268 @@ namespace TopUpGuard.Tests
             }
         }
 
-        private static System.Drawing.PointF RegionCenter(string id)
+        [Fact]
+        public void LanguageSwitch_UpdatesNoticeAndMenuImmediately()
         {
-            foreach (var r in DashboardLayout.GetRegions(true))
+            RunSta(RunLanguageSwitchScenario, TimeSpan.FromSeconds(25));
+        }
+
+        [Fact]
+        public void ClickRangePills_CombinesLegalRangeAndRejectsIllegalOrder()
+        {
+            RunSta(RunRangePillsScenario, TimeSpan.FromSeconds(30));
+        }
+
+        [Fact]
+        public void ClickDiagExportInReadOnlyMode_CallsOverrideWithoutHardwareWrite()
+        {
+            RunSta(RunDiagExportScenario, TimeSpan.FromSeconds(25));
+        }
+
+        private static void RunSta(Action scenario, TimeSpan timeout)
+        {
+            Exception failure = null;
+            var thread = new Thread(() =>
+            {
+                try { scenario(); }
+                catch (Exception ex) { failure = ex; }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.IsBackground = true;
+            thread.Start();
+            Assert.True(thread.Join(timeout), "STA test timed out");
+            if (failure != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            }
+        }
+
+        private static void RunLanguageSwitchScenario()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            TrayApplicationContext tray = null;
+            try
+            {
+                var localizer = new Localizer("zh-CN");
+                var fake = new FakeBridge();
+                var c = new BatteryCoordinator(fake, new StateStore(Path.Combine(dir, "state.json")), new AppLogger(Path.Combine(dir, "logs")), localizer);
+                PumpUntil(c.InitializeAsync(), TimeSpan.FromSeconds(5));
+
+                tray = new TrayApplicationContext(c, showMainWindowOnStartup: false);
+                var form = typeof(TrayApplicationContext).GetField("_mainForm", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(tray) as MainForm;
+                Assert.NotNull(form);
+                form.ShowFromTray();
+                for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(15); }
+
+                var initialTitle = form.Text;
+                Assert.Contains("TopUpGuard", initialTitle);
+                var exitItem = GetMenuItem(tray, "_exitItem");
+                var startupItem = GetMenuItem(tray, "_startupItem");
+                var respectItem = GetMenuItem(tray, "_respectExternalItem");
+                var reportItem = GetMenuItem(tray, "_reportItem");
+                var diagItem = GetMenuItem(tray, "_diagItem");
+                var adminItem = GetMenuItem(tray, "_adminRestartItem");
+                var langMenu = GetMenuItem(tray, "_langMenu");
+                Assert.Equal("退出", exitItem.Text);
+
+                PumpUntil(c.UpdateLanguageAsync("en-US"), TimeSpan.FromSeconds(5));
+                for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(15); }
+
+                Assert.Equal("en-US", localizer.Language);
+                Assert.Equal(localizer.T("AppTitle"), form.Text);
+                Assert.Contains("TopUpGuard", form.Text);
+                Assert.Contains("Battery Guard", form.Text);
+                Assert.NotEqual(initialTitle, form.Text);
+                Assert.Equal("Exit", exitItem.Text);
+                Assert.Equal("Start with Windows", startupItem.Text);
+                Assert.Equal(localizer.T("TrayRespectExternalMenu"), respectItem.Text);
+                Assert.Equal(localizer.T("TrayExportReport"), reportItem.Text);
+                Assert.Equal(localizer.T("DiagExportMenu"), diagItem.Text);
+                Assert.Equal(localizer.T("RestartAsAdminMenu"), adminItem.Text);
+                Assert.Equal(localizer.T("LangMenu"), langMenu.Text);
+                Assert.Equal(3, langMenu.DropDownItems.Count);
+                foreach (ToolStripItem dropItem in langMenu.DropDownItems)
+                {
+                    var mi = dropItem as ToolStripMenuItem;
+                    Assert.NotNull(mi);
+                    Assert.Equal(string.Equals(mi.Tag as string, "en-US", StringComparison.Ordinal), mi.Checked);
+                }
+
+                var vmField = typeof(MainForm).GetField("_viewModel", BindingFlags.Instance | BindingFlags.NonPublic);
+                var vm = vmField.GetValue(form) as DashboardViewModel;
+                Assert.NotNull(vm);
+                Assert.Equal(localizer.T("StatusLanguageUpdated"), vm.StatusText);
+
+                PumpUntil(c.UpdateLanguageAsync("zh-CN"), TimeSpan.FromSeconds(5));
+                for (var i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(15); }
+                Assert.Equal(initialTitle, form.Text);
+                Assert.Equal("退出", exitItem.Text);
+                foreach (ToolStripItem dropItem in langMenu.DropDownItems)
+                {
+                    var mi = (ToolStripMenuItem)dropItem;
+                    Assert.Equal(string.Equals(mi.Tag as string, "zh-CN", StringComparison.Ordinal), mi.Checked);
+                }
+            }
+            finally
+            {
+                if (tray != null) tray.Dispose();
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static void RunRangePillsScenario()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            MainForm form = null;
+            try
+            {
+                var localizer = new Localizer("zh-CN");
+                var fake = new FakeProvider
+                {
+                    ControlStyle = LimitControlStyle.ChargeRange,
+                    SupportLevel = SupportLevel.Experimental,
+                    IsControlAvailable = true,
+                    FullTarget = new ProtectionTarget { Kind = "range", StartPercent = 50, StopPercent = 100 },
+                    RecommendedTarget = new ProtectionTarget { Kind = "range", StartPercent = 40, StopPercent = 80 },
+                    SupportedPredicate = t => t != null,
+                    Snapshot = new ChargeSnapshot
+                    {
+                        CurrentTarget = new ProtectionTarget { Kind = "range", StartPercent = 40, StopPercent = 80 },
+                        Percent = 55,
+                        IsAcOnline = true,
+                        IsChargingNow = true
+                    },
+                    Options = new List<LimitOption>
+                    {
+                        new LimitOption { RegionId = "range-standard", Id = "range-standard", Title = "标准", Target = new ProtectionTarget { Kind = "mode", OptionId = "Standard" } },
+                        new LimitOption { RegionId = "stop-60", Id = "stop-60", Title = "60%", Target = new ProtectionTarget { Kind = "range", StopPercent = 60 } },
+                        new LimitOption { RegionId = "stop-80", Id = "stop-80", Title = "80%", Target = new ProtectionTarget { Kind = "range", StopPercent = 80 } },
+                        new LimitOption { RegionId = "start-40", Id = "start-40", Title = "40%", Target = new ProtectionTarget { Kind = "range", StartPercent = 40 } },
+                        new LimitOption { RegionId = "start-50", Id = "start-50", Title = "50%", Target = new ProtectionTarget { Kind = "range", StartPercent = 50 } },
+                        new LimitOption { RegionId = "start-60", Id = "start-60", Title = "60%", Target = new ProtectionTarget { Kind = "range", StartPercent = 60 } }
+                    }
+                };
+                var c = new BatteryCoordinator(fake, new StateStore(Path.Combine(dir, "state.json")), new AppLogger(Path.Combine(dir, "logs")), localizer);
+                PumpUntil(c.InitializeAsync(), TimeSpan.FromSeconds(5));
+                PumpUntil(c.UpdateRespectExternalModeAsync(true), TimeSpan.FromSeconds(5));
+
+                form = new MainForm(c);
+                form.Show();
+                for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(15); }
+
+                var baseline = fake.AppliedTargets.Count;
+                PostClick(form, RegionCenter(form, "start-50"));
+                PumpUntilCondition(() => fake.AppliedTargets.Count > baseline, TimeSpan.FromSeconds(5));
+                PumpUntilCondition(() => !c.IsManualBusy, TimeSpan.FromSeconds(5));
+
+                Assert.Equal(baseline + 1, fake.AppliedTargets.Count);
+                var applied = fake.AppliedTargets.Last();
+                Assert.Equal("range", applied.Kind);
+                Assert.Equal(50, applied.StartPercent);
+                Assert.Equal(80, applied.StopPercent);
+                Assert.True(applied.StartPercent.Value < applied.StopPercent.Value);
+
+                fake.Snapshot.CurrentTarget = new ProtectionTarget { Kind = "range", StartPercent = 40, StopPercent = 60 };
+                PumpUntil(c.TickAsync(), TimeSpan.FromSeconds(5));
+                PumpUntilCondition(() => c.LastSnapshot != null && c.LastSnapshot.CurrentTarget != null && c.LastSnapshot.CurrentTarget.StopPercent == 60, TimeSpan.FromSeconds(3));
+                form.RefreshFromCoordinator();
+                for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(15); }
+
+                var countBeforeIllegal = fake.AppliedTargets.Count;
+                PostClick(form, RegionCenter(form, "start-60"));
+                for (var i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(20); }
+
+                Assert.Equal(countBeforeIllegal, fake.AppliedTargets.Count);
+                Assert.Equal(localizer.T("ErrorInvalidRangeOrder"), c.StatusNotice);
+                Assert.Null(c.LastError);
+            }
+            finally
+            {
+                if (form != null) form.Dispose();
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static void RunDiagExportScenario()
+        {
+            DiagnosticExporter.OverrideExportForTest = null;
+            DiagnosticExporter.OpenFolderAndSelectFile = null;
+            var dir = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            MainForm form = null;
+            TrayApplicationContext tray = null;
+            try
+            {
+                var localizer = new Localizer("zh-CN");
+                var fake = new FakeProvider
+                {
+                    IsControlAvailable = false,
+                    SupportLevel = SupportLevel.ReadOnly,
+                    FullTarget = null,
+                    Options = new List<LimitOption>()
+                };
+                var c = new BatteryCoordinator(fake, new StateStore(Path.Combine(dir, "state.json")), new AppLogger(Path.Combine(dir, "logs")), localizer);
+                PumpUntil(c.InitializeAsync(), TimeSpan.FromSeconds(5));
+                Assert.Empty(fake.AppliedTargets);
+
+                var called = false;
+                var callCount = 0;
+                DiagnosticExporter.OverrideExportForTest = () =>
+                {
+                    called = true;
+                    callCount++;
+                    return Task.FromResult(@"C:\temp\fake-diag.json");
+                };
+                DiagnosticExporter.OpenFolderAndSelectFile = p => { };
+
+                form = new MainForm(c);
+                form.Show();
+                for (var i = 0; i < 15; i++) { Application.DoEvents(); Thread.Sleep(15); }
+
+                PostClick(form, RegionCenter(form, "diag-export"));
+                PumpUntilCondition(() => callCount >= 1, TimeSpan.FromSeconds(5));
+                for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                Assert.True(called);
+                Assert.Equal(1, callCount);
+                Assert.Empty(fake.AppliedTargets);
+
+                tray = new TrayApplicationContext(c, showMainWindowOnStartup: false);
+                var diagItem = GetMenuItem(tray, "_diagItem");
+                var beforeTray = callCount;
+                diagItem.PerformClick();
+                PumpUntilCondition(() => callCount > beforeTray, TimeSpan.FromSeconds(5));
+                for (var i = 0; i < 10; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                Assert.Equal(beforeTray + 1, callCount);
+                Assert.Empty(fake.AppliedTargets);
+            }
+            finally
+            {
+                DiagnosticExporter.OverrideExportForTest = null;
+                DiagnosticExporter.OpenFolderAndSelectFile = null;
+                if (tray != null) tray.Dispose();
+                if (form != null) form.Dispose();
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static ToolStripMenuItem GetMenuItem(object owner, string fieldName)
+        {
+            var field = owner.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            var item = field.GetValue(owner) as ToolStripMenuItem;
+            Assert.NotNull(item);
+            return item;
+        }
+
+        private static System.Drawing.PointF RegionCenter(Form form, string id)
+        {
+            var field = typeof(MainForm).GetField("_regions", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            var regions = field.GetValue(form) as List<DashboardRegion>;
+            Assert.NotNull(regions);
+            foreach (var r in regions)
             {
                 if (r.Id == id)
                 {
@@ -309,9 +573,9 @@ namespace TopUpGuard.Tests
             {
                 return new[]
                 {
-                    new LimitOption { RegionId = "mode-conservation", Id = "Storage", Title = "日常养护", Target = ToTarget(ChargeMode.Conservation) },
-                    new LimitOption { RegionId = "mode-normal", Id = "Normal", Title = "满充模式", Target = ToTarget(ChargeMode.Normal) },
-                    new LimitOption { RegionId = "mode-rapid", Id = "Quick", Title = "智能快充", Target = ToTarget(ChargeMode.RapidCharge) }
+                    new LimitOption { RegionId = "mode-conservation", Id = "Storage", Title = "日常养护", Subtitle = "固件区间", IconKey = "leaf", Target = ToTarget(ChargeMode.Conservation) },
+                    new LimitOption { RegionId = "mode-normal", Id = "Normal", Title = "满充模式", Subtitle = "100%", IconKey = "plug", Target = ToTarget(ChargeMode.Normal) },
+                    new LimitOption { RegionId = "mode-rapid", Id = "Quick", Title = "智能快充", Subtitle = "极速", IconKey = "bolt", Target = ToTarget(ChargeMode.RapidCharge) }
                 };
             }
 

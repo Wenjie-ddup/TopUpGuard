@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -11,16 +11,13 @@ namespace TopUpGuard.Diagnostics
 
         public AppLogger(string directory = null)
         {
-            DirectoryPath = directory ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "BatteryCare",
-                "logs");
+            DirectoryPath = directory ?? DefaultDirectoryPath;
 
             try
             {
                 Directory.CreateDirectory(DirectoryPath);
                 var cutoff = DateTime.UtcNow.AddDays(-14);
-                foreach (var file in Directory.GetFiles(DirectoryPath, "battery-care-*.log"))
+                foreach (var file in Directory.GetFiles(DirectoryPath, "topupguard-*.log"))
                 {
                     try
                     {
@@ -36,6 +33,17 @@ namespace TopUpGuard.Diagnostics
             }
             catch
             {
+            }
+        }
+
+        public static string DefaultDirectoryPath
+        {
+            get
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "TopUpGuard",
+                    "logs");
             }
         }
 
@@ -61,7 +69,7 @@ namespace TopUpGuard.Diagnostics
                 lock (_sync)
                 {
                     Directory.CreateDirectory(DirectoryPath);
-                    var file = Path.Combine(DirectoryPath, "battery-care-" + DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".log");
+                    var file = Path.Combine(DirectoryPath, "topupguard-" + DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".log");
                     File.AppendAllText(file, line, new UTF8Encoding(false));
                 }
             }

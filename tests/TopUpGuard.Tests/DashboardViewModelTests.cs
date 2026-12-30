@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using TopUpGuard.Battery;
 using TopUpGuard.Control;
+using TopUpGuard.Localization;
 using TopUpGuard.Policy;
 using TopUpGuard.UI;
 using Xunit;
@@ -71,6 +73,7 @@ namespace TopUpGuard.Tests
             Assert.Equal("剩余 01:30:00", vm.CountdownMainText);
             Assert.False(vm.RestoreOnFullChecked);
             Assert.True(vm.RestoreOnUnplugChecked);
+            Assert.False(vm.ModeSelectionEnabled);
         }
 
         [Fact]
@@ -137,7 +140,18 @@ namespace TopUpGuard.Tests
                 LastError = null,
                 StatusNotice = "就绪",
                 NowUtc = NowUtc,
-                StartupEnabled = false
+                StartupEnabled = false,
+                Localizer = new Localizer("zh-CN"),
+                ControlStyle = LimitControlStyle.VendorModes,
+                SupportLevel = SupportLevel.Verified,
+                IsControlAvailable = true,
+                FullChargeTargetAvailable = true,
+                Options = new List<LimitOption>
+                {
+                    new LimitOption { RegionId = "mode-conservation", Id = "Storage", Title = "日常养护", Subtitle = "固件区间", IconKey = "leaf", Target = ModeTarget("Storage") },
+                    new LimitOption { RegionId = "mode-normal", Id = "Normal", Title = "满充模式", Subtitle = "100%", IconKey = "plug", Target = ModeTarget("Normal") },
+                    new LimitOption { RegionId = "mode-rapid", Id = "Quick", Title = "智能快充", Subtitle = "极速", IconKey = "bolt", Target = ModeTarget("Quick") }
+                }
             };
         }
     }

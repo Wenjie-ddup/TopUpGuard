@@ -90,6 +90,7 @@ namespace TopUpGuard.Localization
             ["NoBatteryDetails"] = "暂无详细电池参数",
             ["ProtectionAfterTopUpFormat"] = "临时充满结束后自动恢复为：{0}",
             ["ProtectionConservationActive"] = "电池保护已启用（日常养护区间）",
+            ["ProtectionCustomActiveFormat"] = "已启用充电保护（{0}）",
             ["ProtectionNormalActive"] = "当前为常满充，电池保护未启用",
             ["ProtectionRapidActive"] = "当前为智能快充（目标 100%），电池保护未启用",
             ["ProtectionUnknown"] = "电池保护状态暂时未知",

@@ -16,6 +16,7 @@ namespace TopUpGuard.Tests
             var p3 = BatteryReportExporter.BuildReportFilePath(t.AddTicks(7));
 
             Assert.EndsWith(".html", p1);
+            Assert.StartsWith("topupguard-battery-report-", Path.GetFileName(p1));
             Assert.Equal(Path.GetTempPath(), Path.GetDirectoryName(p1) + Path.DirectorySeparatorChar);
             Assert.NotEqual(p1, p2);
             Assert.NotEqual(p1, p3);

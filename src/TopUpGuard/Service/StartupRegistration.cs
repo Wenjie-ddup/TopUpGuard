@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -8,7 +8,9 @@ namespace TopUpGuard.Service
     public static class StartupRegistration
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string ValueName = "BatteryCare";
+        private const string ValueNameConst = "TopUpGuard";
+
+        public static string ValueName { get { return ValueNameConst; } }
 
         public static string BuildRunCommand(string exePath)
         {
@@ -26,7 +28,7 @@ namespace TopUpGuard.Service
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
                 {
-                    var value = key == null ? null : key.GetValue(ValueName) as string;
+                    var value = key == null ? null : key.GetValue(ValueNameConst) as string;
                     return !string.IsNullOrWhiteSpace(value);
                 }
             }
@@ -47,7 +49,7 @@ namespace TopUpGuard.Service
                         throw new InvalidOperationException("Cannot open HKCU Run registry key.");
                     }
 
-                    key.SetValue(ValueName, BuildRunCommand(exePath ?? Application.ExecutablePath), RegistryValueKind.String);
+                    key.SetValue(ValueNameConst, BuildRunCommand(exePath ?? Application.ExecutablePath), RegistryValueKind.String);
                 }
             }
             else
@@ -56,7 +58,7 @@ namespace TopUpGuard.Service
                 {
                     if (key != null)
                     {
-                        key.DeleteValue(ValueName, false);
+                        key.DeleteValue(ValueNameConst, false);
                     }
                 }
             }

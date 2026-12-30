@@ -1,12 +1,17 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Diagnostics;
+using TopUpGuard.Localization;
 using TopUpGuard.Policy;
+using TopUpGuard.Providers.Fallback;
 using TopUpGuard.Service;
 using TopUpGuard.UI;
 using Microsoft.Win32;
@@ -16,65 +21,109 @@ namespace TopUpGuard
     internal static class Program
     {
         private const string MirrorKeyPath = @"Software\Lenovo\VantageService\AddinData\IdeaNotebookAddin";
+        private const string SingleInstanceMutexName = @"Local\TopUpGuard.SingleInstance";
 
         [STAThread]
         private static int Main(string[] args)
         {
-            var command = args != null && args.Length > 0 ? args[0] : string.Empty;
-            if (string.Equals(command, "--probe", StringComparison.OrdinalIgnoreCase))
+            LaunchOptions opt;
+            try
+            {
+                opt = StartupHandover.ParseArgs(args);
+            }
+            catch (ArgumentException)
+            {
+                AttachParentConsole();
+                Console.WriteLine("Usage: TopUpGuard.exe [--show | --probe | --self-test-switch]");
+                return 2;
+            }
+
+            if (opt.Probe)
             {
                 AttachParentConsole();
                 return RunProbe();
             }
 
-            if (string.Equals(command, "--self-test-switch", StringComparison.OrdinalIgnoreCase))
+            if (opt.SelfTestSwitch)
             {
                 AttachParentConsole();
                 return RunSelfTestSwitch();
             }
 
-            var forceShowOnStartup = string.Equals(command, "--show", StringComparison.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(command) && !forceShowOnStartup)
-            {
-                AttachParentConsole();
-                Console.WriteLine("Usage: BatteryCare.exe [--probe | --self-test-switch | --show]");
-                return 2;
-            }
-
-            return RunTrayApp(forceShowOnStartup);
+            return RunTrayApp(opt);
         }
 
-        private static int RunTrayApp(bool forceShowOnStartup)
+        private static int RunTrayApp(LaunchOptions opt)
         {
             Mutex mutex = null;
             var ownsMutex = false;
             var logger = new AppLogger();
             try
             {
-                bool createdNew;
-                mutex = new Mutex(true, @"Local\BatteryCare.SingleInstance", out createdNew);
-                ownsMutex = createdNew;
-                if (!createdNew)
+                if (opt.HandoverFromPid.HasValue)
                 {
-                    ownsMutex = false;
-                    var signaled = false;
-                    for (var attempt = 0; attempt < 20 && !signaled; attempt++)
+                    Mutex handoverMutex = null;
+                    Func<bool> tryAcquire = () =>
                     {
-                        try
+                        bool createdNew;
+                        var candidate = new Mutex(true, SingleInstanceMutexName, out createdNew);
+                        if (createdNew)
                         {
-                            using (var ev = EventWaitHandle.OpenExisting(TrayApplicationContext.ShowSignalEventName))
-                            {
-                                signaled = ev.Set();
-                            }
+                            handoverMutex = candidate;
+                            return true;
                         }
-                        catch (WaitHandleCannotBeOpenedException)
+                        candidate.Dispose();
+                        return false;
+                    };
+
+                    var acquired = StartupHandover.WaitAndAcquireMutex(
+                        opt.HandoverFromPid.Value,
+                        IsPidRunning,
+                        Thread.Sleep,
+                        tryAcquire,
+                        100,
+                        100);
+                    if (!acquired)
+                    {
+                        if (handoverMutex != null)
                         {
-                            Thread.Sleep(150);
+                            try { handoverMutex.ReleaseMutex(); } catch { }
+                            handoverMutex.Dispose();
                         }
+                        logger.Info("Handover mutex wait timed out; elevated instance exiting without signaling");
+                        return 0;
                     }
 
-                    logger.Info("Second instance signaled existing tray instance to show panel (signaled=" + signaled.ToString(CultureInfo.InvariantCulture) + ")");
-                    return signaled ? 0 : 1;
+                    mutex = handoverMutex;
+                    ownsMutex = true;
+                }
+                else
+                {
+                    bool createdNew;
+                    mutex = new Mutex(true, SingleInstanceMutexName, out createdNew);
+                    ownsMutex = createdNew;
+                    if (!createdNew)
+                    {
+                        ownsMutex = false;
+                        var signaled = false;
+                        for (var attempt = 0; attempt < 20 && !signaled; attempt++)
+                        {
+                            try
+                            {
+                                using (var ev = EventWaitHandle.OpenExisting(TrayApplicationContext.ShowSignalEventName))
+                                {
+                                    signaled = ev.Set();
+                                }
+                            }
+                            catch (WaitHandleCannotBeOpenedException)
+                            {
+                                Thread.Sleep(150);
+                            }
+                        }
+
+                        logger.Info("Second instance signaled existing tray instance to show panel (signaled=" + signaled.ToString(CultureInfo.InvariantCulture) + ")");
+                        return signaled ? 0 : 1;
+                    }
                 }
 
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -86,25 +135,29 @@ namespace TopUpGuard
                 Application.ThreadException += (s, e) => logger.Error("UI thread exception", e.Exception);
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => logger.Error("Unhandled exception", e.ExceptionObject as Exception);
 
-                var localizer = new TopUpGuard.Localization.Localizer("auto");
-                TopUpGuard.Control.IChargeControlProvider provider;
-                try
+                StateStore store;
+                bool firstRun;
+                if (!string.IsNullOrWhiteSpace(opt.ConfigPath))
                 {
-                    provider = TopUpGuard.Control.ProviderRegistry.Select(
-                        new TopUpGuard.Control.SystemManagementWmiGateway(),
-                        localizer);
+                    store = new StateStore(opt.ConfigPath);
+                    firstRun = false;
                 }
-                catch (Exception ex)
+                else
                 {
-                    logger.Error("ProviderRegistry.Select failed; using fallback provider", ex);
-                    provider = new TopUpGuard.Providers.Fallback.FallbackChargeProvider();
+                    var defaultPath = new StateStore().FilePath;
+                    var newExistedBefore = File.Exists(defaultPath);
+                    var copiedLegacy = StateStore.CopyLegacyStateIfNeeded(defaultPath);
+                    store = new StateStore(defaultPath);
+                    firstRun = !newExistedBefore && !copiedLegacy;
                 }
 
-                var store = new StateStore();
-                var coordinator = new BatteryCoordinator(provider, store, logger, localizer);
-                var firstRun = !File.Exists(store.FilePath);
+                var localizer = new Localizer("auto");
+                localizer.ApplyPreference(store.Load().LanguagePreference ?? "auto");
 
-                using (var context = new TrayApplicationContext(coordinator, showMainWindowOnStartup: (firstRun || forceShowOnStartup)))
+                var coordinator = CreateCoordinatorWithFallback(store, logger, localizer);
+                var showOnStartup = firstRun || opt.ShowOnStartup;
+
+                using (var context = new TrayApplicationContext(coordinator, showMainWindowOnStartup: showOnStartup))
                 {
                     Application.Run(context);
                 }
@@ -115,7 +168,6 @@ namespace TopUpGuard
             catch (Exception ex)
             {
                 logger.Error("Fatal tray startup/runtime error", ex);
-                MessageBox.Show("电池养护发生错误已退出：\n" + ex.Message, "电池养护", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
             finally
@@ -128,6 +180,49 @@ namespace TopUpGuard
                     }
                     mutex.Dispose();
                 }
+            }
+        }
+
+        private static BatteryCoordinator CreateCoordinatorWithFallback(StateStore store, AppLogger logger, ILocalizer localizer)
+        {
+            IChargeControlProvider provider = null;
+            try
+            {
+                provider = ProviderRegistry.Select(new SystemManagementWmiGateway(), localizer);
+            }
+            catch (Exception ex)
+            {
+                logger.Error("ProviderRegistry.Select failed; using fallback provider", ex);
+            }
+
+            if (provider != null)
+            {
+                try
+                {
+                    return new BatteryCoordinator(provider, store, logger, localizer);
+                }
+                catch (Exception ex)
+                {
+                    logger.Error("Primary provider coordinator init failed; using fallback provider", ex);
+                }
+            }
+
+            var fallbackProvider = new FallbackChargeProvider(new SystemManagementWmiGateway());
+            return new BatteryCoordinator(fallbackProvider, store, logger, localizer);
+        }
+
+        private static bool IsPidRunning(int pid)
+        {
+            try
+            {
+                using (var p = Process.GetProcessById(pid))
+                {
+                    return !p.HasExited;
+                }
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -157,15 +252,26 @@ namespace TopUpGuard
         {
             try
             {
-                var controller = new VantageBatteryController();
-                var snapshot = controller.ReadSnapshot();
-                Console.WriteLine("addinDir=" + controller.AddinDirectory);
-                Console.WriteLine("mode=" + snapshot.Mode);
-                Console.WriteLine("supported=" + string.Join(",", snapshot.SupportedModes.Select(m => m.ToString())));
-                Console.WriteLine("percent=" + NullableInt(snapshot.Percent));
-                Console.WriteLine("acOnline=" + snapshot.IsAcOnline.ToString(CultureInfo.InvariantCulture));
-                Console.WriteLine("cycleCount=" + NullableInt(snapshot.CycleCount));
-                Console.WriteLine("temperatureC=" + NullableInt(snapshot.TemperatureC));
+                var localizer = new Localizer("auto");
+                var provider = ProviderRegistry.Select(new SystemManagementWmiGateway(), localizer);
+                try { provider.EnsureInitialized(); } catch { }
+
+                var snap = provider.ReadSnapshot() ?? new ChargeSnapshot();
+                var target = snap.CurrentTarget;
+
+                Console.WriteLine("vendor=" + (provider.VendorKey ?? string.Empty));
+                Console.WriteLine("supportLevel=" + provider.SupportLevel.ToString());
+                Console.WriteLine("mode=" + ResolveProbeModeName(target));
+                Console.WriteLine("supported=" + string.Join(",", ProbeSupportedModes(provider)));
+                Console.WriteLine("targetKind=" + (target != null && target.Kind != null ? target.Kind : string.Empty));
+                Console.WriteLine("startPercent=" + NullableInt(target != null ? target.StartPercent : null));
+                Console.WriteLine("stopPercent=" + NullableInt(target != null ? target.StopPercent : null));
+                Console.WriteLine("percent=" + NullableInt(snap.Percent));
+                Console.WriteLine("acOnline=" + (snap.IsAcOnline.HasValue ? snap.IsAcOnline.Value.ToString(CultureInfo.InvariantCulture) : string.Empty));
+                Console.WriteLine("cycleCount=" + NullableInt(snap.CycleCount));
+                Console.WriteLine("temperatureC=" + NullableInt(snap.TemperatureC));
+                Console.WriteLine("isControlAvailable=" + provider.IsControlAvailable.ToString(CultureInfo.InvariantCulture));
+                Console.WriteLine("addinDir=" + ResolveProbeAddinDir(provider));
                 return 0;
             }
             catch (Exception ex)
@@ -175,8 +281,85 @@ namespace TopUpGuard
             }
         }
 
+        private static string ResolveProbeModeName(ProtectionTarget target)
+        {
+            if (target == null) return "Unknown";
+            if (!string.IsNullOrEmpty(target.OptionId))
+            {
+                if (string.Equals(target.OptionId, "Storage", StringComparison.OrdinalIgnoreCase)) return "Conservation";
+                if (string.Equals(target.OptionId, "Normal", StringComparison.OrdinalIgnoreCase)) return "Normal";
+                if (string.Equals(target.OptionId, "Quick", StringComparison.OrdinalIgnoreCase)) return "RapidCharge";
+                return target.OptionId;
+            }
+            if (target.StopPercent.HasValue)
+            {
+                return "stop:" + target.StopPercent.Value.ToString(CultureInfo.InvariantCulture);
+            }
+            return "Unknown";
+        }
+
+        private static IEnumerable<string> ProbeSupportedModes(IChargeControlProvider provider)
+        {
+            var names = new List<string>();
+            try
+            {
+                var options = provider.GetLimitOptions();
+                if (options == null) return names;
+                foreach (var opt in options)
+                {
+                    if (opt == null || opt.Target == null || !string.Equals(opt.Target.Kind, "mode", StringComparison.OrdinalIgnoreCase)) continue;
+                    var id = opt.Target.OptionId;
+                    if (string.Equals(id, "Storage", StringComparison.OrdinalIgnoreCase)) names.Add("Conservation");
+                    else if (string.Equals(id, "Normal", StringComparison.OrdinalIgnoreCase)) names.Add("Normal");
+                    else if (string.Equals(id, "Quick", StringComparison.OrdinalIgnoreCase)) names.Add("RapidCharge");
+                }
+            }
+            catch
+            {
+            }
+            return names;
+        }
+
+        private static string ResolveProbeAddinDir(IChargeControlProvider provider)
+        {
+            try
+            {
+                if (provider != null && string.Equals(provider.VendorKey, "lenovo", StringComparison.OrdinalIgnoreCase))
+                {
+                    return VantagePathResolver.ResolveLatestAddinDir() ?? string.Empty;
+                }
+            }
+            catch
+            {
+            }
+            return string.Empty;
+        }
+
+        private static bool IsLenovoManufacturer()
+        {
+            try
+            {
+                var rows = new SystemManagementWmiGateway().Query("root\\cimv2", "Win32_ComputerSystem");
+                if (rows == null || rows.Count == 0) return false;
+                object raw;
+                if (!rows[0].TryGetValue("Manufacturer", out raw) || raw == null) return false;
+                var manufacturer = Convert.ToString(raw, CultureInfo.InvariantCulture) ?? string.Empty;
+                return manufacturer.IndexOf("lenovo", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static int RunSelfTestSwitch()
         {
+            if (!IsLenovoManufacturer())
+            {
+                Console.WriteLine("SELFTEST_UNSUPPORTED");
+                return 2;
+            }
+
             var logger = new AppLogger();
             ChargeMode originalMode;
             string originalReg;

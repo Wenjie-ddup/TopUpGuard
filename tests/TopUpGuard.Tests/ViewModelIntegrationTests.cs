@@ -70,7 +70,13 @@ namespace TopUpGuard.Tests
                 IsManualBusy = c.IsManualBusy,
                 StartupEnabled = startupEnabled,
                 ExportBusy = false,
-                NowUtc = DateTimeOffset.UtcNow
+                NowUtc = DateTimeOffset.UtcNow,
+                Localizer = c.Localizer,
+                ControlStyle = c.Provider.ControlStyle,
+                SupportLevel = c.Provider.SupportLevel,
+                IsControlAvailable = c.Provider.IsControlAvailable,
+                Options = c.Provider.GetLimitOptions(),
+                FullChargeTargetAvailable = c.Provider.GetFullChargeTarget() != null
             });
         }
     }

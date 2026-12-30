@@ -149,7 +149,7 @@ namespace TopUpGuard.Tests
             await c.TickAsync();
             Assert.Equal(writesBeforeExternal, fake.AppliedTargets.Count);
 
-            var logFiles = Directory.GetFiles(logDir, "battery-care-*.log");
+            var logFiles = Directory.GetFiles(logDir, "topupguard-*.log");
             Assert.Single(logFiles);
             Assert.Contains("external-change", File.ReadAllText(logFiles[0]));
         }

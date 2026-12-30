@@ -15,7 +15,7 @@ namespace TopUpGuard.Service
         {
             var fileName = string.Format(
                 CultureInfo.InvariantCulture,
-                "battery-report-{0:yyyyMMdd-HHmmss-fff}-{1:D4}.html",
+                "topupguard-battery-report-{0:yyyyMMdd-HHmmss-fff}-{1:D4}.html",
                 timestamp,
                 Math.Abs(timestamp.Ticks % 10000));
             return Path.Combine(Path.GetTempPath(), fileName);

@@ -16,6 +16,12 @@ using Xunit;
 
 namespace TopUpGuard.Tests
 {
+    [Xunit.CollectionDefinition("DiagnosticExporterHooks", DisableParallelization = true)]
+    public sealed class DiagnosticExporterHooksCollection
+    {
+    }
+
+    [Collection("DiagnosticExporterHooks")]
     public sealed class DiagnosticExporterTests
     {
         private const string NS_BIOS_DELL = "root\\dcim\\sysman\\biosattributes";

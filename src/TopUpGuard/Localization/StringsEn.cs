@@ -90,6 +90,7 @@ namespace TopUpGuard.Localization
             ["NoBatteryDetails"] = "No detailed battery metrics available",
             ["ProtectionAfterTopUpFormat"] = "After top up, restore: {0}",
             ["ProtectionConservationActive"] = "Battery protection active (daily care band)",
+            ["ProtectionCustomActiveFormat"] = "Charge protection active ({0})",
             ["ProtectionNormalActive"] = "Full charge mode; battery protection is off",
             ["ProtectionRapidActive"] = "Quick charge active (target 100%); battery protection is off",
             ["ProtectionUnknown"] = "Battery protection status is currently unknown",

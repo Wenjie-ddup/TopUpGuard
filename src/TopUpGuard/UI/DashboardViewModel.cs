@@ -1,7 +1,9 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
 using System.Globalization;
 using TopUpGuard.Battery;
 using TopUpGuard.Control;
+using TopUpGuard.Localization;
 using TopUpGuard.Policy;
 
 namespace TopUpGuard.UI
@@ -35,6 +37,24 @@ namespace TopUpGuard.UI
         public bool StartupEnabled { get; set; }
         public bool ExportBusy { get; set; }
         public DateTimeOffset NowUtc { get; set; }
+        public LimitControlStyle ControlStyle { get; set; }
+        public SupportLevel SupportLevel { get; set; }
+        public bool IsControlAvailable { get; set; } = true;
+        public IReadOnlyList<LimitOption> Options { get; set; }
+        public bool FullChargeTargetAvailable { get; set; }
+        public string CardHintText { get; set; }
+        public string UnavailableReason { get; set; }
+        public ILocalizer Localizer { get; set; }
+    }
+
+    public sealed class DashboardOptionVm
+    {
+        public string RegionId { get; set; } = string.Empty;
+        public string Title { get; set; } = string.Empty;
+        public string Subtitle { get; set; } = string.Empty;
+        public string IconKey { get; set; } = string.Empty;
+        public bool IsSelected { get; set; }
+        public ProtectionTarget Target { get; set; }
     }
 
     public sealed class DashboardViewModel : IEquatable<DashboardViewModel>
@@ -58,6 +78,13 @@ namespace TopUpGuard.UI
             CountdownSubText = string.Empty;
             CtaText = string.Empty;
             StatusText = string.Empty;
+            ModeCardTopRightText = string.Empty;
+            UnavailableReason = string.Empty;
+            ModeCardTitleText = string.Empty;
+            StopAtLabelText = string.Empty;
+            StartAtLabelText = string.Empty;
+            ExportDiagButtonText = string.Empty;
+            Options = new List<DashboardOptionVm>();
         }
 
         public string PercentText { get; set; }
@@ -90,6 +117,36 @@ namespace TopUpGuard.UI
         public AccentTone StatusTone { get; set; }
         public string StatusText { get; set; }
         public bool ThemeIsDark { get; set; }
+
+        public LimitControlStyle ControlStyle { get; set; }
+        public bool IsControlAvailable { get; set; }
+        public bool CanStartTopUp { get; set; }
+        public List<DashboardOptionVm> Options { get; set; }
+        public string ModeCardTopRightText { get; set; }
+        public string UnavailableReason { get; set; }
+        public string ModeCardTitleText { get; set; }
+        public string StopAtLabelText { get; set; }
+        public string StartAtLabelText { get; set; }
+        public string ExportDiagButtonText { get; set; }
+
+        public DashboardControlProfile BuildControlProfile()
+        {
+            var ids = new List<string>();
+            if (IsControlAvailable && Options != null)
+            {
+                foreach (var option in Options)
+                {
+                    if (option != null) ids.Add(option.RegionId);
+                }
+            }
+
+            return new DashboardControlProfile
+            {
+                ControlStyle = ControlStyle,
+                IsControlAvailable = IsControlAvailable,
+                RegionIds = ids
+            };
+        }
 
         public bool Equals(DashboardViewModel other)
         {
@@ -125,7 +182,17 @@ namespace TopUpGuard.UI
                 && FooterActionsEnabled == other.FooterActionsEnabled
                 && StatusTone == other.StatusTone
                 && string.Equals(StatusText, other.StatusText, StringComparison.Ordinal)
-                && ThemeIsDark == other.ThemeIsDark;
+                && ThemeIsDark == other.ThemeIsDark
+                && ControlStyle == other.ControlStyle
+                && IsControlAvailable == other.IsControlAvailable
+                && CanStartTopUp == other.CanStartTopUp
+                && string.Equals(ModeCardTopRightText, other.ModeCardTopRightText, StringComparison.Ordinal)
+                && string.Equals(UnavailableReason, other.UnavailableReason, StringComparison.Ordinal)
+                && string.Equals(ModeCardTitleText, other.ModeCardTitleText, StringComparison.Ordinal)
+                && string.Equals(StopAtLabelText, other.StopAtLabelText, StringComparison.Ordinal)
+                && string.Equals(StartAtLabelText, other.StartAtLabelText, StringComparison.Ordinal)
+                && string.Equals(ExportDiagButtonText, other.ExportDiagButtonText, StringComparison.Ordinal)
+                && OptionsEqual(Options, other.Options);
         }
 
         public override bool Equals(object obj)
@@ -143,9 +210,13 @@ namespace TopUpGuard.UI
                 hash = hash * 31 + (BadgeText != null ? BadgeText.GetHashCode() : 0);
                 hash = hash * 31 + (ModeTitleText != null ? ModeTitleText.GetHashCode() : 0);
                 hash = hash * 31 + (PowerStatusText != null ? PowerStatusText.GetHashCode() : 0);
+                hash = hash * 31 + (HealthLabel != null ? HealthLabel.GetHashCode() : 0);
                 hash = hash * 31 + (HealthValue != null ? HealthValue.GetHashCode() : 0);
+                hash = hash * 31 + (CyclesLabel != null ? CyclesLabel.GetHashCode() : 0);
                 hash = hash * 31 + (CyclesValue != null ? CyclesValue.GetHashCode() : 0);
+                hash = hash * 31 + (TempLabel != null ? TempLabel.GetHashCode() : 0);
                 hash = hash * 31 + (TempValue != null ? TempValue.GetHashCode() : 0);
+                hash = hash * 31 + (VoltageLabel != null ? VoltageLabel.GetHashCode() : 0);
                 hash = hash * 31 + (VoltageValue != null ? VoltageValue.GetHashCode() : 0);
                 hash = hash * 31 + SelectedSegment.GetHashCode();
                 hash = hash * 31 + ModeSelectionEnabled.GetHashCode();
@@ -164,7 +235,68 @@ namespace TopUpGuard.UI
                 hash = hash * 31 + StatusTone.GetHashCode();
                 hash = hash * 31 + (StatusText != null ? StatusText.GetHashCode() : 0);
                 hash = hash * 31 + ThemeIsDark.GetHashCode();
+                hash = hash * 31 + ControlStyle.GetHashCode();
+                hash = hash * 31 + IsControlAvailable.GetHashCode();
+                hash = hash * 31 + CanStartTopUp.GetHashCode();
+                hash = hash * 31 + (ModeCardTopRightText != null ? ModeCardTopRightText.GetHashCode() : 0);
+                hash = hash * 31 + (UnavailableReason != null ? UnavailableReason.GetHashCode() : 0);
+                hash = hash * 31 + (ModeCardTitleText != null ? ModeCardTitleText.GetHashCode() : 0);
+                hash = hash * 31 + (StopAtLabelText != null ? StopAtLabelText.GetHashCode() : 0);
+                hash = hash * 31 + (StartAtLabelText != null ? StartAtLabelText.GetHashCode() : 0);
+                hash = hash * 31 + (ExportDiagButtonText != null ? ExportDiagButtonText.GetHashCode() : 0);
+                hash = hash * 31 + OptionsHash(Options);
                 return hash;
+            }
+        }
+
+        private static bool OptionsEqual(List<DashboardOptionVm> a, List<DashboardOptionVm> b)
+        {
+            var countA = a != null ? a.Count : 0;
+            var countB = b != null ? b.Count : 0;
+            if (countA != countB) return false;
+
+            for (var i = 0; i < countA; i++)
+            {
+                var x = a[i];
+                var y = b[i];
+                if (ReferenceEquals(x, y)) continue;
+                if (ReferenceEquals(x, null) || ReferenceEquals(y, null)) return false;
+                if (!string.Equals(x.RegionId, y.RegionId, StringComparison.Ordinal)
+                    || !string.Equals(x.Title, y.Title, StringComparison.Ordinal)
+                    || !string.Equals(x.Subtitle, y.Subtitle, StringComparison.Ordinal)
+                    || !string.Equals(x.IconKey, y.IconKey, StringComparison.Ordinal)
+                    || x.IsSelected != y.IsSelected
+                    || !object.Equals(x.Target, y.Target))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static int OptionsHash(List<DashboardOptionVm> list)
+        {
+            unchecked
+            {
+                var h = 19;
+                if (list != null)
+                {
+                    foreach (var item in list)
+                    {
+                        if (item == null)
+                        {
+                            h = h * 31;
+                            continue;
+                        }
+                        h = h * 31 + (item.RegionId != null ? item.RegionId.GetHashCode() : 0);
+                        h = h * 31 + (item.Title != null ? item.Title.GetHashCode() : 0);
+                        h = h * 31 + (item.Subtitle != null ? item.Subtitle.GetHashCode() : 0);
+                        h = h * 31 + (item.IconKey != null ? item.IconKey.GetHashCode() : 0);
+                        h = h * 31 + item.IsSelected.GetHashCode();
+                        h = h * 31 + (item.Target != null ? item.Target.GetHashCode() : 0);
+                    }
+                }
+                return h;
             }
         }
     }
@@ -174,74 +306,211 @@ namespace TopUpGuard.UI
         public static DashboardViewModel Build(DashboardInputs input)
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
+            var l = input.Localizer ?? new Localizer("zh-CN");
             var snap = input.Snapshot ?? new ChargeSnapshot();
             var state = input.State ?? new PolicyState();
             var session = state.TemporarySession;
             var active = session != null;
             var currentMode = UiText.LegacyModeOf(snap);
+            var controlAvailable = input.IsControlAvailable;
+
+            var options = BuildOptions(input, snap, active, l);
+            var canStartTopUp = controlAvailable && input.FullChargeTargetAvailable;
 
             var vm = new DashboardViewModel
             {
                 PercentText = snap.Percent.HasValue ? snap.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--",
-                Accent = ResolveAccent(currentMode, active),
-                BadgeText = ResolveBadge(currentMode, active),
-                ModeTitleText = active ? "临时充到 100%" : UiText.ModeDisplayName(currentMode),
-                PowerStatusText = BuildPowerStatus(snap),
-                HealthLabel = "健康度",
+                Accent = ResolveAccent(input, state, snap, currentMode, active),
+                BadgeText = ResolveBadge(currentMode, active, l),
+                ModeTitleText = BuildModeTitle(input, snap, currentMode, active, l),
+                PowerStatusText = BuildPowerStatus(snap, l),
+                HealthLabel = l.T("HealthLabel"),
                 HealthValue = BuildHealth(snap),
-                CyclesLabel = "循环次数",
-                CyclesValue = snap.CycleCount.HasValue ? snap.CycleCount.Value.ToString(CultureInfo.InvariantCulture) + " 次" : "--",
-                TempLabel = "温度",
+                CyclesLabel = l.T("CyclesLabel"),
+                CyclesValue = snap.CycleCount.HasValue ? l.F("TimesUnitFormat", snap.CycleCount.Value.ToString(CultureInfo.InvariantCulture)) : "--",
+                TempLabel = l.T("TempLabel"),
                 TempValue = snap.TemperatureC.HasValue ? snap.TemperatureC.Value.ToString(CultureInfo.InvariantCulture) + "°C" : "--",
-                VoltageLabel = "电压",
+                VoltageLabel = l.T("VoltageLabel"),
                 VoltageValue = BuildVoltage(snap),
-                SelectedSegment = active ? SegmentOption.None : ResolveSegment(currentMode),
-                ModeSelectionEnabled = currentMode != ChargeMode.Unknown,
-                ModeHintText = BuildModeHint(state, active, currentMode),
-                TopUpSettingsEnabled = !active && !input.IsManualBusy,
+                SelectedSegment = active || !controlAvailable ? SegmentOption.None : ResolveSegmentFromTarget(snap.CurrentTarget),
+                ModeSelectionEnabled = controlAvailable && state.TemporarySession == null && !snap.BlockWritesForUnknownState,
+                ModeHintText = BuildModeHint(input, state, active, currentMode, l),
+                TopUpSettingsEnabled = controlAvailable && state.TemporarySession == null && !input.IsManualBusy,
                 DurationMinutes = SanitizeDuration(state.TopUpDurationMinutes),
                 RestoreOnFullChecked = active ? session.RestoreOnFull : state.DefaultRestoreOnFull,
                 RestoreOnUnplugChecked = active ? session.RestoreOnUnplug : state.DefaultRestoreOnUnplug,
                 CountdownMainText = active
-                    ? "剩余 " + UiText.FormatDuration(session.DeadlineUtc - input.NowUtc)
-                    : "恢复目标：" + UiText.ModeDisplayName(state.DefaultMode),
-                CountdownSubText = active ? "满足条件自动恢复" : "拔电 / 到点 / 充满即恢复",
-                CtaText = input.IsManualBusy ? "正在写入固件…" : (active ? "取消临时充满并恢复" : "一键充满到 100%"),
-                CtaEnabled = !input.IsManualBusy && currentMode != ChargeMode.Unknown,
+                    ? l.F("RemainingTimeFormat", UiText.FormatDuration(session.DeadlineUtc - input.NowUtc))
+                    : l.F("RestoreTargetFormat", ResolveRestoreTargetDescription(input, state, l)),
+                CountdownSubText = active ? l.T("CountdownActiveHint") : l.T("CountdownIdleHint"),
+                CtaText = input.IsManualBusy ? l.T("TopUpBusyCta") : (active ? l.T("CancelTopUpCta") : l.T("TopUpCta")),
+                CtaEnabled = !input.IsManualBusy && (canStartTopUp || active),
                 CtaIsCancelStyle = active,
                 StartupChecked = input.StartupEnabled,
                 FooterActionsEnabled = !input.ExportBusy,
-                ThemeIsDark = state.ThemeName != "light"
+                ThemeIsDark = state.ThemeName != "light",
+                ControlStyle = input.ControlStyle,
+                IsControlAvailable = controlAvailable,
+                CanStartTopUp = canStartTopUp,
+                Options = options,
+                ModeCardTopRightText = BuildModeCardTopRight(input, l),
+                UnavailableReason = !string.IsNullOrWhiteSpace(input.UnavailableReason) ? input.UnavailableReason : (!controlAvailable ? l.T("StatusReadOnlyUnavailable") : string.Empty),
+                ModeCardTitleText = l.T("ModeCardTitle"),
+                StopAtLabelText = l.T("StopAtLabel"),
+                StartAtLabelText = l.T("StartAtLabel"),
+                ExportDiagButtonText = l.T("ExportDiagButton")
             };
 
-            ApplyStatus(vm, input);
+            ApplyStatus(vm, input, l);
             return vm;
         }
 
-        private static void ApplyStatus(DashboardViewModel vm, DashboardInputs input)
+        private static List<DashboardOptionVm> BuildOptions(DashboardInputs input, ChargeSnapshot snap, bool active, ILocalizer l)
+        {
+            var result = new List<DashboardOptionVm>();
+            if (!input.IsControlAvailable || input.Options == null) return result;
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in input.Options)
+            {
+                if (item == null || string.IsNullOrEmpty(item.RegionId)) continue;
+                if (input.ControlStyle == LimitControlStyle.ChargeRange && !DashboardLayout.IsChargeRangeSlotRegionId(item.RegionId)) continue;
+                if (!seen.Add(item.RegionId)) continue;
+
+                result.Add(new DashboardOptionVm
+                {
+                    RegionId = item.RegionId,
+                    Title = !string.IsNullOrEmpty(item.Title) ? item.Title : (!string.IsNullOrEmpty(item.Id) ? item.Id : item.RegionId),
+                    Subtitle = item.Subtitle ?? string.Empty,
+                    IconKey = item.IconKey ?? string.Empty,
+                    IsSelected = ComputeIsSelected(item, snap, active, input.IsControlAvailable, input.ControlStyle),
+                    Target = item.Target != null ? item.Target.Clone() : null
+                });
+            }
+            return result;
+        }
+
+        private static bool ComputeIsSelected(LimitOption item, ChargeSnapshot snap, bool active, bool controlAvailable, LimitControlStyle style)
+        {
+            if (active || !controlAvailable || snap.CurrentTarget == null || item.Target == null) return false;
+
+            if (style == LimitControlStyle.ChargeRange)
+            {
+                if (!string.IsNullOrEmpty(item.RegionId) && item.RegionId.StartsWith("stop-", StringComparison.Ordinal))
+                {
+                    return string.Equals(snap.CurrentTarget.Kind, "range", StringComparison.Ordinal)
+                        && snap.CurrentTarget.StopPercent.HasValue
+                        && item.Target.StopPercent == snap.CurrentTarget.StopPercent;
+                }
+                if (!string.IsNullOrEmpty(item.RegionId) && item.RegionId.StartsWith("start-", StringComparison.Ordinal))
+                {
+                    return string.Equals(snap.CurrentTarget.Kind, "range", StringComparison.Ordinal)
+                        && snap.CurrentTarget.StartPercent.HasValue
+                        && item.Target.StartPercent == snap.CurrentTarget.StartPercent;
+                }
+            }
+
+            return item.Target.Equals(snap.CurrentTarget);
+        }
+
+        private static SegmentOption ResolveSegmentFromTarget(ProtectionTarget target)
+        {
+            if (target == null || !string.Equals(target.Kind, "mode", StringComparison.OrdinalIgnoreCase) || target.OptionId == null)
+            {
+                return SegmentOption.None;
+            }
+
+            if (string.Equals(target.OptionId, "Storage", StringComparison.OrdinalIgnoreCase)) return SegmentOption.Conservation;
+            if (string.Equals(target.OptionId, "Normal", StringComparison.OrdinalIgnoreCase)) return SegmentOption.Normal;
+            if (string.Equals(target.OptionId, "Quick", StringComparison.OrdinalIgnoreCase)) return SegmentOption.Rapid;
+            return SegmentOption.None;
+        }
+
+        private static string BuildModeTitle(DashboardInputs input, ChargeSnapshot snap, ChargeMode currentMode, bool active, ILocalizer l)
+        {
+            if (active) return l.T("TopUpActiveTitle");
+            var target = snap.CurrentTarget;
+
+            if (target != null && string.Equals(target.Kind, "mode", StringComparison.OrdinalIgnoreCase))
+            {
+                if (input.Options != null)
+                {
+                    foreach (var opt in input.Options)
+                    {
+                        if (opt == null || opt.Target == null || !opt.Target.Equals(target)) continue;
+                        if (!string.IsNullOrEmpty(opt.Title)) return opt.Title;
+                        if (!string.IsNullOrEmpty(opt.Id)) return opt.Id;
+                        break;
+                    }
+                }
+                return UiText.ModeDisplayName(currentMode, l);
+            }
+
+            return UiText.DescribeTarget(target, l);
+        }
+
+        private static string BuildModeCardTopRight(DashboardInputs input, ILocalizer l)
+        {
+            if (!input.IsControlAvailable)
+            {
+                return input.SupportLevel == SupportLevel.ReadOnly ? l.T("BadgeReadOnly") : l.T("BadgeExperimental");
+            }
+            if (input.SupportLevel == SupportLevel.Experimental) return l.T("BadgeExperimental");
+            return l.T("ModeCardRightVerified");
+        }
+
+        private static string ResolveRestoreTargetDescription(DashboardInputs input, PolicyState state, ILocalizer l)
+        {
+            if (input.ControlStyle != LimitControlStyle.VendorModes && state.DefaultProtection != null)
+            {
+                return UiText.DescribeTarget(state.DefaultProtection, l);
+            }
+            return UiText.ModeDisplayName(state.DefaultMode, l);
+        }
+
+        private static void ApplyStatus(DashboardViewModel vm, DashboardInputs input, ILocalizer l)
         {
             if (input.IsInCooldown)
             {
                 vm.StatusTone = AccentTone.Amber;
-                vm.StatusText = "写入冷却中（暂缓自动重试），可点击手动重试";
+                vm.StatusText = l.T("StatusCooldown");
             }
             else if (!string.IsNullOrEmpty(input.LastError))
             {
                 vm.StatusTone = AccentTone.Coral;
                 vm.StatusText = !string.IsNullOrEmpty(input.StatusNotice)
                     ? input.StatusNotice
-                    : "操作未生效：" + input.LastError;
+                    : l.F("StatusOperationFailedFormat", input.LastError);
             }
             else
             {
                 vm.StatusTone = AccentTone.Green;
-                vm.StatusText = !string.IsNullOrEmpty(input.StatusNotice) ? input.StatusNotice : "状态正常";
+                vm.StatusText = !string.IsNullOrEmpty(input.StatusNotice) ? input.StatusNotice : l.T("StatusNormal");
             }
         }
 
-        private static AccentTone ResolveAccent(ChargeMode mode, bool active)
+        private static AccentTone ResolveAccent(DashboardInputs input, PolicyState state, ChargeSnapshot snap, ChargeMode mode, bool active)
         {
             if (active) return AccentTone.Cyan;
+            if (!input.IsControlAvailable)
+            {
+                return state.DefaultProtection != null && snap.CurrentTarget != null && state.DefaultProtection.Equals(snap.CurrentTarget)
+                    ? AccentTone.Green
+                    : AccentTone.Amber;
+            }
+            if (input.ControlStyle == LimitControlStyle.VendorModes)
+            {
+                return ResolveVendorAccent(mode);
+            }
+            if (state.DefaultProtection != null && snap.CurrentTarget != null && state.DefaultProtection.Equals(snap.CurrentTarget))
+            {
+                return AccentTone.Green;
+            }
+            return AccentTone.Amber;
+        }
+
+        private static AccentTone ResolveVendorAccent(ChargeMode mode)
+        {
             switch (mode)
             {
                 case ChargeMode.Conservation: return AccentTone.Green;
@@ -251,43 +520,32 @@ namespace TopUpGuard.UI
             }
         }
 
-        private static string ResolveBadge(ChargeMode mode, bool active)
+        private static string ResolveBadge(ChargeMode mode, bool active, ILocalizer l)
         {
-            if (active) return "临时充满中";
+            if (active) return l.T("BadgeTopUpActive");
             switch (mode)
             {
-                case ChargeMode.Conservation: return "日常养护中";
-                case ChargeMode.RapidCharge: return "智能快充中";
-                case ChargeMode.Normal: return "常满充模式";
-                default: return "状态未知";
+                case ChargeMode.Conservation: return l.T("BadgeConservation");
+                case ChargeMode.RapidCharge: return l.T("BadgeRapid");
+                case ChargeMode.Normal: return l.T("BadgeNormal");
+                default: return l.T("BadgeUnknown");
             }
         }
 
-        private static SegmentOption ResolveSegment(ChargeMode mode)
-        {
-            switch (mode)
-            {
-                case ChargeMode.Conservation: return SegmentOption.Conservation;
-                case ChargeMode.Normal: return SegmentOption.Normal;
-                case ChargeMode.RapidCharge: return SegmentOption.Rapid;
-                default: return SegmentOption.None;
-            }
-        }
-
-        private static string BuildPowerStatus(ChargeSnapshot snap)
+        private static string BuildPowerStatus(ChargeSnapshot snap, ILocalizer l)
         {
             string text;
             if (snap.IsAcOnline != true)
             {
-                text = "电池供电中";
+                text = l.T("PowerBatterySupplyDetail");
             }
             else if (snap.IsChargingNow == true)
             {
-                text = "电源已接通 · 充电中";
+                text = l.T("PowerAcCharging");
             }
             else
             {
-                text = "电源已接通 · 未充电";
+                text = l.T("PowerAcNotCharging");
             }
 
             if (snap.PowerWatts.HasValue)
@@ -314,15 +572,29 @@ namespace TopUpGuard.UI
             return volts.ToString("0.0", CultureInfo.InvariantCulture) + " V";
         }
 
-        private static string BuildModeHint(PolicyState state, bool active, ChargeMode mode)
+        private static string BuildModeHint(DashboardInputs input, PolicyState state, bool active, ChargeMode mode, ILocalizer l)
         {
-            if (active) return "临时充满进行中，恢复后回到「" + UiText.ModeDisplayName(state.DefaultMode) + "」";
+            if (active)
+            {
+                var restoreDesc = input.ControlStyle != LimitControlStyle.VendorModes && state.DefaultProtection != null
+                    ? UiText.DescribeTarget(state.DefaultProtection, l)
+                    : UiText.ModeDisplayName(state.DefaultMode, l);
+                return l.F("ModeHintActiveFormat", restoreDesc);
+            }
+            if (!input.IsControlAvailable)
+            {
+                return !string.IsNullOrWhiteSpace(input.CardHintText) ? input.CardHintText : l.T("FallbackCardHint");
+            }
+            if (input.ControlStyle != LimitControlStyle.VendorModes)
+            {
+                return !string.IsNullOrWhiteSpace(input.CardHintText) ? input.CardHintText : l.T("ModeHintReading");
+            }
             switch (mode)
             {
-                case ChargeMode.Conservation: return "固件区间约 75%–80%，高于上限时只停充、不放电";
-                case ChargeMode.Normal: return "持续充至 100%，电池保护未启用";
-                case ChargeMode.RapidCharge: return "智能快充至 100%，日常保护未启用";
-                default: return "正在读取充电模式…";
+                case ChargeMode.Conservation: return l.T("ModeHintConservation");
+                case ChargeMode.Normal: return l.T("ModeHintNormal");
+                case ChargeMode.RapidCharge: return l.T("ModeHintRapid");
+                default: return l.T("ModeHintReading");
             }
         }
 

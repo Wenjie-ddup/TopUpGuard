@@ -15,6 +15,19 @@ namespace TopUpGuard.Tests
         private readonly List<string> _dirs = new List<string>();
 
         [Fact]
+        public void DefaultFilePath_IsAppDataTopUpGuardStateJson_WithoutWritingDisk()
+        {
+            var expected = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "TopUpGuard",
+                "state.json");
+            var store = new StateStore();
+            Assert.Equal(expected, store.FilePath);
+            Assert.Contains("TopUpGuard", store.FilePath);
+            Assert.DoesNotContain("BatteryCare", store.FilePath);
+        }
+
+        [Fact]
         public void SaveThenLoad_RoundTripsAllFields()
         {
             var file = NextFile();

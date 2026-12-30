@@ -16,7 +16,7 @@ namespace TopUpGuard.Policy
         {
             FilePath = filePath ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "BatteryCare",
+                "TopUpGuard",
                 "state.json");
         }
 
