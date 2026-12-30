@@ -202,19 +202,30 @@ namespace TopUpGuard.Tests
         }
 
         [Fact]
-        public void ProviderRegistry_CreateDefaultCandidatesAndNullCandidatesSelect_WorkInT3()
+        public void ProviderRegistry_CreateDefaultCandidatesAndNullCandidatesSelect_BuildsFourBrandsAndFallsBack()
         {
             var wmi = new FakeWmiGateway();
             var defaults = ProviderRegistry.CreateDefaultCandidates(wmi, new Localizer("zh-CN"));
-            Assert.Single(defaults);
-            Assert.Equal("lenovo", defaults[0].VendorKey);
+            Assert.Equal(4, defaults.Count);
+            Assert.Equal(new[] { "lenovo", "dell", "hp", "asus" }, defaults.Select(d => d.VendorKey).ToArray());
             Assert.IsType<LenovoChargeProvider>(defaults[0]);
+
+            wmi.SetManufacturer("Dell Inc.");
+            var dellFallback = ProviderRegistry.Select(wmi, new Localizer("zh-CN"));
+            Assert.NotNull(dellFallback);
+            Assert.Equal("fallback", dellFallback.VendorKey);
+            Assert.False(dellFallback.IsControlAvailable);
 
             wmi.SetManufacturer("Microsoft Corporation");
             var selected = ProviderRegistry.Select(wmi, new Localizer("zh-CN"));
             Assert.NotNull(selected);
             Assert.Equal("fallback", selected.VendorKey);
             Assert.False(selected.IsControlAvailable);
+
+            var explicitFallback = new FakeProvider { VendorKey = "fallback", ProbeResult = true };
+            Assert.Same(explicitFallback, ProviderRegistry.Select(wmi, new Localizer("zh-CN"),
+                new IChargeControlProvider[] { new FakeProvider { VendorKey = "dell" }, explicitFallback }));
+            Assert.Equal(0, explicitFallback.ProbeCallCount);
         }
 
         [Fact]

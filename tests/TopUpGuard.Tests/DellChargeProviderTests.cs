@@ -622,6 +622,38 @@ namespace TopUpGuard.Tests
             Assert.Equal(en.T("StopAtShort"), options.First(o => o.RegionId == "stop-60").Subtitle);
         }
 
+        [Fact]
+        public void SetAttribute_StatusMissingFromOutputs_FallsBackToValueProperty()
+        {
+            uint statusValue = 3u;
+            var wmi = CreateDellWmi(new string[] { "Standard", "Express" }, currentCfg: "Standard");
+            wmi.OnInvoke = call => string.Equals(call.Method, "SetAttribute", StringComparison.OrdinalIgnoreCase)
+                ? new MethodResult
+                {
+                    Value = statusValue,
+                    Outputs = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                }
+                : null;
+
+            var p = new DellChargeProvider(wmi, new Localizer("zh-CN"));
+            Assert.True(p.TryProbe(out _));
+
+            Assert.Throws<RequiresElevationException>(() =>
+                p.ApplyTarget(new ProtectionTarget { Kind = "mode", OptionId = "Standard" }, TimeSpan.FromSeconds(5)));
+            Assert.Single(wmi.InvokesByMethod("SetAttribute"));
+
+            statusValue = 2u;
+            var plain = Assert.Throws<BatteryControlException>(() =>
+                p.ApplyTarget(new ProtectionTarget { Kind = "mode", OptionId = "Standard" }, TimeSpan.FromSeconds(5)));
+            Assert.False(plain is RequiresElevationException);
+            Assert.Contains("2", plain.Message);
+
+            statusValue = 0u;
+            var ok = p.ApplyTarget(new ProtectionTarget { Kind = "mode", OptionId = "Standard" }, TimeSpan.FromSeconds(5));
+            Assert.Equal(ApplyStatus.Applied, ok.Status);
+            Assert.Equal(3, wmi.InvokesByMethod("SetAttribute").Count());
+        }
+
         private static MethodResult StatusResult(uint status)
         {
             return new MethodResult

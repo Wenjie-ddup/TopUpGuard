@@ -425,6 +425,69 @@ namespace TopUpGuard.Tests
             Assert.Equal(target, snap.CurrentTarget);
         }
 
+        [Theory]
+        [InlineData(92u, 100u)]
+        [InlineData(21u, 59u)]
+        [InlineData(71u, 79u)]
+        public void HpNumericRangeWithoutPresetSteps_IsControlAvailableFalseAndOptionsEmpty(uint lower, uint upper)
+        {
+            var wmi = CreateHpIntegerWmi("Charge Threshold", lower, upper);
+            var p = new HpChargeProvider(wmi, new Localizer("zh-CN"));
+
+            Assert.True(p.TryProbe(out _));
+            Assert.False(p.IsControlAvailable);
+            Assert.Empty(p.GetLimitOptions());
+            Assert.Null(p.GetFullChargeTarget());
+            Assert.False(p.IsSupportedTarget(new ProtectionTarget { Kind = "stop", StopPercent = 80 }));
+
+            var ex = Assert.Throws<BatteryControlException>(() =>
+                p.ApplyTarget(new ProtectionTarget { Kind = "stop", StopPercent = 95 }, TimeSpan.FromSeconds(5)));
+            Assert.False(ex is RequiresElevationException);
+            Assert.Empty(wmi.InvokesByMethod("SetBIOSSetting"));
+        }
+
+        [Fact]
+        public void ReadSnapshot_PrimaryEnumerationQueryThrows_WrapsInBatteryControlException()
+        {
+            var wmi = CreateHpBhmWmi();
+            var p = new HpChargeProvider(wmi, new Localizer("zh-CN"));
+            Assert.True(p.TryProbe(out _));
+
+            wmi.OnQuery = (ns, cls) =>
+            {
+                if (string.Equals(cls, "HP_BIOSEnumeration", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new WmiGatewayException("enum primary read failed", false);
+                }
+                return null;
+            };
+
+            var ex = Assert.Throws<BatteryControlException>(() => p.ReadSnapshot());
+            Assert.Equal(typeof(BatteryControlException), ex.GetType());
+            Assert.Contains("enum primary read failed", ex.Message);
+        }
+
+        [Fact]
+        public void ReadSnapshot_PrimaryIntegerQueryThrows_WrapsInBatteryControlException()
+        {
+            var wmi = CreateHpIntegerWmi("Charge Threshold", 60u, 100u);
+            var p = new HpChargeProvider(wmi, new Localizer("zh-CN"));
+            Assert.True(p.TryProbe(out _));
+
+            wmi.OnQuery = (ns, cls) =>
+            {
+                if (string.Equals(cls, "HP_BIOSInteger", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new WmiGatewayException("int primary read failed", false);
+                }
+                return null;
+            };
+
+            var ex = Assert.Throws<BatteryControlException>(() => p.ReadSnapshot());
+            Assert.Equal(typeof(BatteryControlException), ex.GetType());
+            Assert.Contains("int primary read failed", ex.Message);
+        }
+
         private static FakeWmiGateway CreateHpBhmWmi(string currentValue = "Let HP manage my battery charging", string[] possibleValues = null)
         {
             var wmi = new FakeWmiGateway();

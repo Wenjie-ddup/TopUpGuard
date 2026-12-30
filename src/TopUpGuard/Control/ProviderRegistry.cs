@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using TopUpGuard.Battery;
 using TopUpGuard.Localization;
+using TopUpGuard.Providers.Asus;
+using TopUpGuard.Providers.Dell;
+using TopUpGuard.Providers.Fallback;
+using TopUpGuard.Providers.Hp;
 using TopUpGuard.Providers.Lenovo;
 
 namespace TopUpGuard.Control
@@ -38,12 +41,13 @@ namespace TopUpGuard.Control
             if (brand != null)
             {
                 var candidate = pool.FirstOrDefault(c => c != null
+                    && !string.Equals(c.VendorKey, "fallback", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(c.VendorKey, brand, StringComparison.OrdinalIgnoreCase));
                 if (candidate != null)
                 {
                     try
                     {
-                        if (candidate.TryProbe(out _))
+                        if (candidate.TryProbe(out _) && candidate.IsControlAvailable)
                         {
                             return candidate;
                         }
@@ -61,14 +65,17 @@ namespace TopUpGuard.Control
                 return fallback;
             }
 
-            return CreateFallback(wmi, localizer);
+            return CreateFallback(wmi);
         }
 
-        public static IReadOnlyList<IChargeControlProvider> CreateDefaultCandidates(IWmiGateway wmi, ILocalizer localizer)
+        public static IReadOnlyList<IChargeControlProvider> CreateDefaultCandidates(IWmiGateway wmi = null, ILocalizer localizer = null)
         {
             return new IChargeControlProvider[]
             {
-                new LenovoChargeProvider(localizer: localizer)
+                new LenovoChargeProvider(localizer: localizer),
+                new DellChargeProvider(wmi, localizer),
+                new HpChargeProvider(wmi, localizer),
+                new AsusChargeProvider(wmi, localizer)
             };
         }
 
@@ -87,98 +94,9 @@ namespace TopUpGuard.Control
             return null;
         }
 
-        private static IChargeControlProvider CreateFallback(IWmiGateway wmi, ILocalizer localizer)
+        private static IChargeControlProvider CreateFallback(IWmiGateway wmi)
         {
-            return new InternalReadOnlyFallbackProvider(wmi, localizer);
-        }
-
-        private sealed class InternalReadOnlyFallbackProvider : IChargeControlProvider
-        {
-            private readonly IWmiGateway _wmi;
-            private readonly ILocalizer _l;
-
-            public InternalReadOnlyFallbackProvider(IWmiGateway wmi, ILocalizer localizer)
-            {
-                _wmi = wmi;
-                _l = localizer;
-            }
-
-            public string VendorKey { get { return "fallback"; } }
-            public SupportLevel SupportLevel { get { return SupportLevel.ReadOnly; } }
-            public LimitControlStyle ControlStyle { get { return LimitControlStyle.OptionPills; } }
-            public bool IsControlAvailable { get { return false; } }
-
-            public bool TryProbe(out string reasonUnavailable)
-            {
-                reasonUnavailable = null;
-                return true;
-            }
-
-            public void EnsureInitialized()
-            {
-            }
-
-            public IReadOnlyList<LimitOption> GetLimitOptions()
-            {
-                return new LimitOption[0];
-            }
-
-            public string GetCardHintText()
-            {
-                return _l != null ? _l.T("FallbackCardHint") : string.Empty;
-            }
-
-            public string GetUnavailableReasonText()
-            {
-                return _l != null ? _l.T("FallbackUnavailableHint") : string.Empty;
-            }
-
-            public ProtectionTarget GetRecommendedDefaultTarget()
-            {
-                return new ProtectionTarget { Kind = "stop", StopPercent = 80 };
-            }
-
-            public ProtectionTarget GetFullChargeTarget()
-            {
-                return null;
-            }
-
-            public bool IsSupportedTarget(ProtectionTarget target)
-            {
-                return false;
-            }
-
-            public ChargeSnapshot ReadSnapshot()
-            {
-                int? percent = null;
-                try
-                {
-                    if (_wmi != null)
-                    {
-                        var rows = _wmi.Query("root\\cimv2", "Win32_Battery");
-                        if (rows != null && rows.Count > 0)
-                        {
-                            percent = WmiValues.AsNullableInt(WmiValues.GetProp(rows[0], "EstimatedChargeRemaining"));
-                        }
-                    }
-                }
-                catch
-                {
-                }
-
-                return new ChargeSnapshot
-                {
-                    Percent = percent,
-                    CurrentTarget = null,
-                    ReadbackReliability = ReadbackReliability.None,
-                    BlockWritesForUnknownState = false
-                };
-            }
-
-            public ApplyResult ApplyTarget(ProtectionTarget target, TimeSpan verifyTimeout)
-            {
-                throw new BatteryControlException("Charge control is not available on this model.");
-            }
+            return new FallbackChargeProvider(wmi);
         }
     }
 }

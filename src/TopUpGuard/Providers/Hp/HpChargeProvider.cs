@@ -98,7 +98,7 @@ namespace TopUpGuard.Providers.Hp
                     return _healthOptionId != null || _standardOptionId != null;
                 }
 
-                return _intSettingName != null;
+                return HasNumericStepOption();
             }
         }
 
@@ -407,9 +407,9 @@ namespace TopUpGuard.Providers.Hp
                         }
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    realTarget = null;
+                    throw new BatteryControlException(ex.Message, ex);
                 }
             }
 
@@ -561,6 +561,24 @@ namespace TopUpGuard.Providers.Hp
             _pendingTarget = target.Clone();
             _pendingTick = SafeTick();
             return new ApplyResult { Status = ApplyStatus.PendingReboot };
+        }
+
+        private bool HasNumericStepOption()
+        {
+            if (_isEnumMode || _intSettingName == null)
+            {
+                return false;
+            }
+
+            foreach (var pct in StepCandidates)
+            {
+                if (pct >= StopLow && pct <= StopHigh)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private int ReadFlag(string settingName, IReadOnlyDictionary<string, object> targetRow, string propName)
