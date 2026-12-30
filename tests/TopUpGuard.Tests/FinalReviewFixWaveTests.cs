@@ -1007,6 +1007,102 @@ namespace TopUpGuard.Tests
             Assert.Equal(Color.FromArgb(52, 211, 153), (Color)method.Invoke(null, new object[] { healthSnap, state }));
         }
 
+        [Fact]
+        public void ReadOnlyViewModel_UsesReadOnlyBadgeAndTitleNotUnknown()
+        {
+            var l = new Localizer("en-US");
+            var provider = new FakeProvider
+            {
+                IsControlAvailable = false,
+                SupportLevel = SupportLevel.ReadOnly,
+                ControlStyle = LimitControlStyle.OptionPills
+            };
+            provider.Snapshot.CurrentTarget = null;
+            provider.Snapshot.Percent = 75;
+
+            var vm = DashboardViewModelBuilder.Build(new DashboardInputs
+            {
+                Snapshot = provider.ReadSnapshot(),
+                State = new PolicyState { DefaultProtection = StopTarget(80) },
+                IsControlAvailable = false,
+                SupportLevel = SupportLevel.ReadOnly,
+                ControlStyle = LimitControlStyle.OptionPills,
+                Options = provider.GetLimitOptions(),
+                Localizer = l,
+                NowUtc = NowUtc
+            });
+
+            Assert.Equal(l.T("BadgeReadOnly"), vm.BadgeText);
+            Assert.Equal(l.T("ReadOnlyModeTitle"), vm.ModeTitleText);
+            Assert.NotEqual(l.T("BadgeUnknown"), vm.BadgeText);
+        }
+
+        [Fact]
+        public void BrandHeaderAndEnglishPowerStrings_FitPublicPresentation()
+        {
+            Assert.Equal("TopUpGuard", new Localizer("zh-CN").T("AppHeaderTitle"));
+            Assert.Equal("TopUpGuard", new Localizer("en-US").T("AppHeaderTitle"));
+            var enNotCharging = new Localizer("en-US").T("PowerAcNotCharging") + " · 0.0 W";
+            Assert.True(enNotCharging.Length <= 33, enNotCharging);
+        }
+
+        [Fact]
+        public void GhostButtonFitFont_RefreshFitsFooterLabelBox()
+        {
+            var m = typeof(MainForm).GetMethod("FitFontForWidth", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(m);
+            var baseFont = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
+            using (baseFont)
+            using (var bmp = new Bitmap(200, 50))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                var fitted = (Font)m.Invoke(null, new object[] { g, "Refresh", baseFont, 42f });
+                Assert.NotNull(fitted);
+                using (fitted)
+                {
+                    Assert.True(g.MeasureString("Refresh", fitted).Width <= 43f, "fitted width=" + g.MeasureString("Refresh", fitted).Width);
+                }
+            }
+        }
+
+        [Fact]
+        public void ModeCardRenderer_AllAdaptiveStyles_RenderToBitmapWithoutThrow()
+        {
+            var l = new Localizer("en-US");
+            foreach (var style in new[] { LimitControlStyle.OptionPills, LimitControlStyle.ChargeRange })
+            {
+                var options = style == LimitControlStyle.OptionPills
+                    ? new List<LimitOption>
+                    {
+                        new LimitOption { RegionId = "opt-0", Id = "opt-0", Title = "60% limit", Subtitle = l.T("StopAtShort"), Target = StopTarget(60) },
+                        new LimitOption { RegionId = "opt-1", Id = "opt-1", Title = "80% limit", Subtitle = l.T("StopAtShort"), Target = StopTarget(80) }
+                    }
+                    : new List<LimitOption>
+                    {
+                        new LimitOption { RegionId = "range-standard", Id = "range-standard", Title = l.T("DellStandardShort"), Target = new ProtectionTarget { Kind = "mode", OptionId = "Standard" } },
+                        new LimitOption { RegionId = "stop-80", Id = "stop-80", Title = "80%", Target = new ProtectionTarget { Kind = "range", StopPercent = 80 } }
+                    };
+                var vm = DashboardViewModelBuilder.Build(new DashboardInputs
+                {
+                    Snapshot = new ChargeSnapshot { CurrentTarget = StopTarget(80), Percent = 80, IsAcOnline = true },
+                    State = new PolicyState { DefaultProtection = StopTarget(80) },
+                    IsControlAvailable = true,
+                    SupportLevel = SupportLevel.Experimental,
+                    ControlStyle = style,
+                    Options = options,
+                    Localizer = l,
+                    NowUtc = NowUtc
+                });
+                var profile = vm.BuildControlProfile();
+                var regions = DashboardLayout.GetRegions(profile);
+                using (var bmp = new Bitmap(904, 1444))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    ModeCardRenderer.Draw(g, vm, regions, new ThemePalette(PaletteMode.Dark), null, null);
+                }
+            }
+        }
+
         private static void DeleteQuietly(string dir)
         {
             try

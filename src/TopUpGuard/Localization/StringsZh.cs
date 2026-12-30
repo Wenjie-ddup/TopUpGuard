@@ -7,8 +7,9 @@ namespace TopUpGuard.Localization
         public static readonly Dictionary<string, string> Map = new Dictionary<string, string>
         {
             ["AppTitle"] = "TopUpGuard 充电守护",
-            ["AppHeaderTitle"] = "电池养护",
+            ["AppHeaderTitle"] = "TopUpGuard",
             ["AppSubtitle"] = "电池健康管理",
+            ["ReadOnlyModeTitle"] = "电池状态（只读）",
             ["BatteryCareLabel"] = "电池养护",
             ["MessageBoxErrorCaption"] = "TopUpGuard 充电守护",
             ["ModeStorageTitle"] = "日常养护",

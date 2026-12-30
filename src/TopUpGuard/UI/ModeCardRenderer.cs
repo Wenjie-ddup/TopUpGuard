@@ -12,6 +12,8 @@ namespace TopUpGuard.UI
         private static readonly StringFormat FormatLeft = CreateFormat(StringAlignment.Near);
         private static readonly StringFormat FormatCenter = CreateFormat(StringAlignment.Center);
         private static readonly StringFormat FormatRight = CreateFormat(StringAlignment.Far);
+        private static readonly StringFormat FormatHintLeft = CreateWrapFormat(StringAlignment.Near);
+        private static readonly StringFormat FormatHintCenter = CreateWrapFormat(StringAlignment.Center);
 
         public static void Draw(Graphics g, DashboardViewModel vm, IReadOnlyList<DashboardRegion> regions, ThemePalette palette, string hoverRegionId, string pressedRegionId)
         {
@@ -59,7 +61,7 @@ namespace TopUpGuard.UI
             StrokeRounded(g, buttonRect, 10f, accent, pressed ? 1.8f : 1.2f);
             DrawText(g, vm.ExportDiagButtonText, palette.BadgeFont, palette.TextPrimary, buttonRect, FormatCenter);
 
-            DrawText(g, vm.ModeHintText, palette.SmallFont, palette.TextMuted, new RectangleF(32f, 360f, 388f, 28f), FormatCenter);
+            DrawText(g, vm.ModeHintText, palette.SmallFont, palette.TextMuted, new RectangleF(36f, 356f, 380f, 40f), FormatHintCenter);
         }
 
         private static void DrawChargeRange(Graphics g, DashboardViewModel vm, IReadOnlyList<DashboardRegion> regions, ThemePalette palette, string hoverRegionId, string pressedRegionId)
@@ -96,7 +98,7 @@ namespace TopUpGuard.UI
                 }
             }
 
-            DrawText(g, vm.ModeHintText, palette.SmallFont, palette.TextSecondary, new RectangleF(32f, 360f, 388f, 28f), FormatLeft);
+            DrawText(g, vm.ModeHintText, palette.SmallFont, palette.TextSecondary, new RectangleF(36f, 356f, 380f, 40f), FormatHintLeft);
         }
 
         private static void DrawSlotPill(Graphics g, RectangleF r, string text, bool selected, bool isStandard, bool enabled, bool hover, bool pressed, ThemePalette palette)
@@ -127,6 +129,8 @@ namespace TopUpGuard.UI
 
         private static void DrawPills(Graphics g, DashboardViewModel vm, IReadOnlyList<DashboardRegion> regions, ThemePalette palette, string hoverRegionId)
         {
+            DrawHeaderTexts(g, vm, palette, 218f, 200f);
+
             var track = DashboardLayout.SegmentTrack;
             FillRounded(g, track, 13f, palette.SegmentTrackBg);
             StrokeRounded(g, track, 13f, palette.CardBorder, 1f);
@@ -142,7 +146,7 @@ namespace TopUpGuard.UI
                     var region = FindRegion(regions, option.RegionId);
                     if (region == null) continue;
 
-                    var r = region.Bounds;
+                    var r = new RectangleF(region.Bounds.X + 3f, region.Bounds.Y + 2f, region.Bounds.Width - 6f, region.Bounds.Height - 4f);
                     if (r.Width <= 0f || r.Height <= 0f) continue;
 
                     var selected = option.IsSelected;
@@ -167,30 +171,33 @@ namespace TopUpGuard.UI
 
                     var titleColor = !enabled ? palette.TextMuted : (selected ? palette.TextPrimary : palette.TextSecondary);
                     var subColor = palette.TextMuted;
-                    var hasSub = !string.IsNullOrEmpty(option.Subtitle) && r.Height >= 40f;
+                    var titleText = option.Title ?? string.Empty;
+                    var hasSub = !string.IsNullOrEmpty(option.Subtitle)
+                        && r.Height >= 40f
+                        && titleText.IndexOf(option.Subtitle, StringComparison.OrdinalIgnoreCase) < 0;
 
-                    var titleFontSize = 9f;
+                    var titleFontSize = hasSub ? 9f : 9.5f;
                     using (var measureFont = CreateFont(titleFontSize, FontStyle.Bold))
                     {
-                        if (g.MeasureString(option.Title ?? string.Empty, measureFont).Width > r.Width - 8f) titleFontSize = 8f;
+                        if (g.MeasureString(titleText, measureFont).Width > r.Width - 8f) titleFontSize = 8f;
                     }
 
                     using (var titleFont = CreateFont(titleFontSize, FontStyle.Bold))
                     {
                         if (hasSub)
                         {
-                            DrawText(g, option.Title, titleFont, titleColor, new RectangleF(r.X + 3f, r.Y + 7f, r.Width - 6f, 21f), FormatCenter);
+                            DrawText(g, titleText, titleFont, titleColor, new RectangleF(r.X + 3f, r.Y + 7f, r.Width - 6f, 21f), FormatCenter);
                             DrawText(g, option.Subtitle, palette.TinyFont, subColor, new RectangleF(r.X + 3f, r.Y + 29f, r.Width - 6f, 18f), FormatCenter);
                         }
                         else
                         {
-                            DrawText(g, option.Title, titleFont, titleColor, r, FormatCenter);
+                            DrawText(g, titleText, titleFont, titleColor, r, FormatCenter);
                         }
                     }
                 }
             }
 
-            DrawText(g, vm.ModeHintText, palette.SmallFont, palette.TextSecondary, new RectangleF(32f, 360f, 388f, 28f), FormatLeft);
+            DrawText(g, vm.ModeHintText, palette.SmallFont, palette.TextSecondary, new RectangleF(36f, 356f, 380f, 40f), FormatHintLeft);
         }
 
         private static string FallbackSlotText(string regionId)
@@ -242,6 +249,16 @@ namespace TopUpGuard.UI
             {
                 return new Font(FontFamily.GenericSansSerif, logicalPixels, style, GraphicsUnit.Pixel);
             }
+        }
+
+        private static StringFormat CreateWrapFormat(StringAlignment alignment)
+        {
+            var sf = new StringFormat();
+            sf.Alignment = alignment;
+            sf.LineAlignment = StringAlignment.Center;
+            sf.Trimming = StringTrimming.EllipsisWord;
+            sf.FormatFlags = StringFormatFlags.LineLimit;
+            return sf;
         }
 
         private static StringFormat CreateFormat(StringAlignment alignment)

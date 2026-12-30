@@ -430,6 +430,7 @@ namespace TopUpGuard.UI
         private static string BuildModeTitle(DashboardInputs input, ChargeSnapshot snap, ChargeMode currentMode, bool active, ILocalizer l)
         {
             if (active) return l.T("TopUpActiveTitle");
+            if (!input.IsControlAvailable) return l.T("ReadOnlyModeTitle");
             var target = snap.CurrentTarget;
 
             if (target != null && string.Equals(target.Kind, "mode", StringComparison.OrdinalIgnoreCase))
@@ -534,6 +535,7 @@ namespace TopUpGuard.UI
         private static string ResolveBadge(DashboardInputs input, ChargeMode mode, bool active, ILocalizer l)
         {
             if (active) return l.T("BadgeTopUpActive");
+            if (!input.IsControlAvailable) return l.T("BadgeReadOnly");
 
             var target = input.Snapshot != null ? input.Snapshot.CurrentTarget : null;
             var isNonLenovoTarget = target != null

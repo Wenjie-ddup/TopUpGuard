@@ -1557,7 +1557,31 @@ namespace TopUpGuard.UI
 
             var fg = enabled ? _palette.TextSecondary : _palette.TextMuted;
             VectorIcons.Draw(g, icon, new RectangleF(r.X + 7f, r.Y + 9f, 14f, 14f), fg);
-            DrawText(g, label, _palette.SmallFont, fg, new RectangleF(r.X + 23f, r.Y, r.Width - 24f, r.Height), FormatLeft);
+            var labelRect = new RectangleF(r.X + 23f, r.Y, r.Width - 24f, r.Height);
+            using (var fitFont = FitFontForWidth(g, label, _palette.SmallFont, labelRect.Width))
+            {
+                DrawText(g, label, fitFont, fg, labelRect, FormatLeft);
+            }
+        }
+
+        private static Font FitFontForWidth(Graphics g, string label, Font baseFont, float width)
+        {
+            var text = label ?? string.Empty;
+            if (g.MeasureString(text, baseFont).Width <= width) return (Font)baseFont.Clone();
+
+            var chosenSize = Math.Max(7f, baseFont.SizeInPoints - 0.5f);
+            for (var size = chosenSize; size >= 7f; size -= 0.5f)
+            {
+                using (var candidate = new Font(baseFont.FontFamily, size, baseFont.Style, baseFont.Unit))
+                {
+                    if (g.MeasureString(text, candidate).Width <= width)
+                    {
+                        chosenSize = size;
+                        return new Font(baseFont.FontFamily, chosenSize, baseFont.Style, baseFont.Unit);
+                    }
+                }
+            }
+            return new Font(baseFont.FontFamily, 7f, baseFont.Style, baseFont.Unit);
         }
 
         private void DrawFocusRing(Graphics g)

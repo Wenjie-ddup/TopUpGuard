@@ -19,13 +19,19 @@ TopUpGuard is a portable, offline-first Windows tray app that keeps your laptop 
 
 ## Screenshots
 
-| Dark theme — care target | Dark theme — temporary top-up | Light theme — care target |
+| English dark — firmware modes | Chinese dark — daily care | Chinese dark — temporary top-up |
 | --- | --- | --- |
-| ![Dark care mode](docs/images/dark-care.png) | ![Dark temporary top-up](docs/images/dark-topup.png) | ![Light care mode](docs/images/light-care.png) |
+| ![English dark firmware modes](docs/images/hero-en.png) | ![Chinese dark care](docs/images/zh-dark-care.png) | ![Chinese dark top-up](docs/images/zh-dark-topup.png) |
 
-| Ring indicator at 76% | App icon |
+| Chinese light — daily care | Preset pills layout preview | Charge range layout preview |
+| --- | --- | --- |
+| ![Chinese light care](docs/images/zh-light-care.png) | ![Preset pills preview](docs/images/presets-preview.png) | ![Charge range preview](docs/images/range-preview.png) |
+
+| Ring indicator at 76% | Read-only fallback and diagnostics export |
 | --- | --- |
-| ![Ring progress 76%](docs/images/ring-76.png) | ![TopUpGuard icon](docs/images/icon.png) |
+| ![Ring progress 76%](docs/images/ring-76.png) | ![Read-only card](docs/images/readonly-card.png) |
+
+> Note: the preset-pills, charge-range and read-only screenshots render simulated capability providers to preview adaptive layouts; the firmware-mode screenshots use the real Lenovo provider flow.
 
 ## Features
 

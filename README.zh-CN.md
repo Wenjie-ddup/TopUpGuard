@@ -19,13 +19,19 @@ TopUpGuard 是一款便携、完全离线运行的 Windows 托盘充电保护工
 
 ## 界面截图
 
-| 深色主题 — 日常养护目标 | 深色主题 — 临时充满会话 | 浅色主题 — 日常养护 |
+| 英文深色 — 固件档位 | 中文深色 — 日常养护 | 中文深色 — 临时充满 |
 | --- | --- | --- |
-| ![深色日常养护](docs/images/dark-care.png) | ![深色临时充满](docs/images/dark-topup.png) | ![浅色日常养护](docs/images/light-care.png) |
+| ![英文深色固件档位](docs/images/hero-en.png) | ![中文深色日常养护](docs/images/zh-dark-care.png) | ![中文深色临时充满](docs/images/zh-dark-topup.png) |
 
-| 76% 电量圆环指示 | 应用图标 |
+| 中文浅色 — 日常养护 | 百分比胶囊布局预览 | 起停区间布局预览 |
+| --- | --- | --- |
+| ![中文浅色日常养护](docs/images/zh-light-care.png) | ![百分比胶囊预览](docs/images/presets-preview.png) | ![起停区间预览](docs/images/range-preview.png) |
+
+| 76% 电量圆环细节 | 只读兜底卡与诊断导出 |
 | --- | --- |
-| ![76% 电量圆环](docs/images/ring-76.png) | ![TopUpGuard 图标](docs/images/icon.png) |
+| ![76% 电量圆环](docs/images/ring-76.png) | ![只读兜底卡](docs/images/readonly-card.png) |
+
+> 说明：百分比胶囊、起停区间与只读卡截图由模拟能力 Provider 渲染用于预览自适应布局；固件档位截图为真实联想 Provider 流程界面。
 
 ## 核心特性
 
