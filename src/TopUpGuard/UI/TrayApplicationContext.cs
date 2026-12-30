@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Policy;
 using TopUpGuard.Service;
 using Microsoft.Win32;
@@ -65,15 +66,15 @@ namespace TopUpGuard.UI
             _menu.Items.Add(new ToolStripSeparator());
 
             _conservationItem = new ToolStripMenuItem("日常养护（约 75–80%）") { CheckOnClick = false };
-            _conservationItem.Click += async (s, e) => { await RunMenuCommandAsync(() => _coordinator.RequestManualModeAsync(ChargeMode.Conservation)); };
+            _conservationItem.Click += async (s, e) => { await RunMenuCommandAsync(() => _coordinator.RequestApplyTargetAsync(new ProtectionTarget { Kind = "mode", OptionId = "Storage" })); };
             _menu.Items.Add(_conservationItem);
 
             _normalItem = new ToolStripMenuItem("满充模式（100%）") { CheckOnClick = false };
-            _normalItem.Click += async (s, e) => { await RunMenuCommandAsync(() => _coordinator.RequestManualModeAsync(ChargeMode.Normal)); };
+            _normalItem.Click += async (s, e) => { await RunMenuCommandAsync(() => _coordinator.RequestApplyTargetAsync(new ProtectionTarget { Kind = "mode", OptionId = "Normal" })); };
             _menu.Items.Add(_normalItem);
 
             _rapidItem = new ToolStripMenuItem("智能快充（充到 100%，速度更快）") { CheckOnClick = false };
-            _rapidItem.Click += async (s, e) => { await RunMenuCommandAsync(() => _coordinator.RequestManualModeAsync(ChargeMode.RapidCharge)); };
+            _rapidItem.Click += async (s, e) => { await RunMenuCommandAsync(() => _coordinator.RequestApplyTargetAsync(new ProtectionTarget { Kind = "mode", OptionId = "Quick" })); };
             _menu.Items.Add(_rapidItem);
 
             _menu.Items.Add(new ToolStripSeparator());
@@ -313,7 +314,7 @@ namespace TopUpGuard.UI
             RefreshUi();
         }
 
-        private async Task RunMenuCommandAsync(Func<Task<BatterySnapshot>> action)
+        private async Task RunMenuCommandAsync(Func<Task<ChargeSnapshot>> action)
         {
             try
             {
@@ -408,17 +409,18 @@ namespace TopUpGuard.UI
                 return;
             }
 
-            var snapshot = _coordinator.LastSnapshot ?? new BatterySnapshot();
+            var snapshot = _coordinator.LastSnapshot ?? new ChargeSnapshot();
             var state = _coordinator.State ?? new PolicyState();
             var sessionActive = state.TemporarySession != null;
+            var mode = UiText.LegacyModeOf(snapshot);
 
-            _statusItem.Text = "当前：" + UiText.ModeDisplayName(snapshot.Mode) + " · 电量 "
+            _statusItem.Text = "当前：" + UiText.ModeDisplayName(mode) + " · 电量 "
                 + (snapshot.Percent.HasValue ? snapshot.Percent.Value.ToString() : "--") + "%"
                 + (sessionActive ? "（临时充满中）" : "");
-            _conservationItem.Checked = !sessionActive && snapshot.Mode == ChargeMode.Conservation;
-            _normalItem.Checked = !sessionActive && snapshot.Mode == ChargeMode.Normal;
-            _rapidItem.Checked = !sessionActive && snapshot.Mode == ChargeMode.RapidCharge;
-            _rapidItem.Visible = snapshot.SupportedModes != null && snapshot.SupportedModes.Contains(ChargeMode.RapidCharge);
+            _conservationItem.Checked = !sessionActive && mode == ChargeMode.Conservation;
+            _normalItem.Checked = !sessionActive && mode == ChargeMode.Normal;
+            _rapidItem.Checked = !sessionActive && mode == ChargeMode.RapidCharge;
+            _rapidItem.Visible = _coordinator.Provider.IsSupportedTarget(new ProtectionTarget { Kind = "mode", OptionId = "Quick" });
             _cancelTopUpItem.Enabled = sessionActive;
             _topUpItem.Enabled = !sessionActive;
             _startupItem.Checked = StartupRegistration.IsEnabled();
@@ -446,10 +448,10 @@ namespace TopUpGuard.UI
             if (previous != null) previous.Dispose();
         }
 
-        private static Color ResolveTrayColor(BatterySnapshot snapshot, PolicyState state)
+        private static Color ResolveTrayColor(ChargeSnapshot snapshot, PolicyState state)
         {
             if (state != null && state.TemporarySession != null) return Color.FromArgb(56, 189, 248);
-            var mode = snapshot != null ? snapshot.Mode : ChargeMode.Unknown;
+            var mode = UiText.LegacyModeOf(snapshot);
             switch (mode)
             {
                 case ChargeMode.Conservation: return Color.FromArgb(52, 211, 153);

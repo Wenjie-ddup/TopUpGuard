@@ -1,12 +1,16 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Diagnostics;
+using TopUpGuard.Localization;
 using TopUpGuard.Policy;
+using TopUpGuard.Service;
+using TopUpGuard.Tests.Fakes;
 using TopUpGuard.UI;
 using Xunit;
 
@@ -15,46 +19,51 @@ namespace TopUpGuard.Tests
     public sealed class BatteryCoordinatorTests : IDisposable
     {
         private readonly List<string> _dirs = new List<string>();
+        private static readonly DateTimeOffset FixedNow = new DateTimeOffset(2026, 12, 30, 4, 0, 0, TimeSpan.Zero);
 
         [Fact]
         public async Task Initialize_FirstRun_DoesNotWriteHardware_AdoptsCurrent()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Normal };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Normal"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
 
-            Assert.Empty(fake.GetWriteCalls());
-            Assert.Equal(ChargeMode.Normal, c.LastSnapshot.Mode);
+            Assert.Empty(fake.AppliedTargets);
+            Assert.True(ModeTarget("Normal").Equals(c.LastSnapshot.CurrentTarget));
             Assert.True(c.State.HasUserPreference);
+            Assert.True(c.State.DefaultProtection.Equals(ModeTarget("Normal")));
+            Assert.Equal("adopt-current", c.LastDecision.Reason);
         }
 
         [Fact]
         public async Task Startup_ReconcilesExpiredTemporarySessionToDefault()
         {
             var file = NextFile();
-            var now = DateTimeOffset.UtcNow;
             new StateStore(file).Save(new PolicyState
             {
                 HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
                 DefaultMode = ChargeMode.Conservation,
                 TemporarySession = new TemporaryTopUpSession
                 {
-                    StartedUtc = now.AddHours(-3),
-                    DeadlineUtc = now.AddHours(-1)
+                    StartedUtc = FixedNow.AddHours(-3),
+                    DeadlineUtc = FixedNow.AddHours(-1),
+                    RestoreTargetSnapshot = null
                 }
             });
 
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Normal };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Normal"));
+            var clockNow = FixedNow;
+            var c = NewCoordinator(fake, file, clock: () => clockNow);
 
             await c.InitializeAsync();
 
-            Assert.Equal(new[] { ChargeMode.Conservation }, fake.GetWriteCalls());
-            Assert.Equal(ChargeMode.Conservation, c.LastSnapshot.Mode);
+            Assert.Single(fake.AppliedTargets);
+            Assert.True(ModeTarget("Storage").Equals(fake.AppliedTargets[0]));
+            Assert.True(ModeTarget("Storage").Equals(c.LastSnapshot.CurrentTarget));
+            Assert.Null(c.State.TemporarySession);
             Assert.Null(new StateStore(file).Load().TemporarySession);
         }
 
@@ -62,14 +71,13 @@ namespace TopUpGuard.Tests
         public async Task Tick_WhenPreviousTickStillRunning_SkipsWithoutConcurrentCalls()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController
+            var inner = NewLenovoFake(ModeTarget("Normal"));
+            var fake = new GateProvider(inner)
             {
-                CurrentMode = ChargeMode.Normal,
                 ReadEntered = new ManualResetEventSlim(false),
                 ReleaseRead = new ManualResetEventSlim(false)
             };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var c = NewCoordinator(fake, file);
 
             var t1 = c.TickAsync();
             Assert.True(fake.ReadEntered.Wait(TimeSpan.FromSeconds(2)));
@@ -78,7 +86,7 @@ namespace TopUpGuard.Tests
             var completedSecond = await Task.WhenAny(t2, Task.Delay(TimeSpan.FromSeconds(1)));
             Assert.Same(t2, completedSecond);
             await t2;
-            Assert.Empty(fake.GetWriteCalls());
+            Assert.Empty(inner.AppliedTargets);
             Assert.Equal(1, fake.MaxConcurrentReads);
 
             fake.ReleaseRead.Set();
@@ -91,23 +99,27 @@ namespace TopUpGuard.Tests
         public async Task TopUpFlow_StartThenReachFull_RestoresConservationOnce()
         {
             var file = NextFile();
-            new StateStore(file).Save(new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation });
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Normal, Percent = 50 };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            });
+            var fake = NewLenovoFake(ModeTarget("Normal"), percent: 50);
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
-            Assert.Equal(ChargeMode.Normal, c.LastSnapshot.Mode);
+            Assert.True(ModeTarget("Normal").Equals(c.LastSnapshot.CurrentTarget));
             Assert.NotNull(c.State.TemporarySession);
 
-            fake.Percent = 99;
+            fake.Snapshot.Percent = 99;
             await c.TickAsync();
-            Assert.Equal(ChargeMode.Conservation, c.LastSnapshot.Mode);
+            Assert.True(ModeTarget("Storage").Equals(c.LastSnapshot.CurrentTarget));
             Assert.Null(c.State.TemporarySession);
 
             await c.TickAsync();
-            Assert.Equal(new[] { ChargeMode.Conservation, ChargeMode.Normal, ChargeMode.Conservation }, fake.GetWriteCalls());
+            Assert.Equal(new[] { ModeTarget("Storage"), ModeTarget("Normal"), ModeTarget("Storage") }, fake.AppliedTargets);
         }
 
         [Fact]
@@ -116,25 +128,26 @@ namespace TopUpGuard.Tests
             var file = NextFile();
             new StateStore(file).Save(new PolicyState { RespectExternalModeChange = true });
             var logDir = Path.Combine(Path.GetDirectoryName(file), "logs");
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Normal };
-            var logger = new AppLogger(logDir);
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Normal"));
+            var c = NewCoordinator(fake, file, logDir: logDir);
 
             await c.InitializeAsync();
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
             Assert.NotNull(c.State.TemporarySession);
-            var writesBeforeExternal = fake.GetWriteCalls().Count;
+            var writesBeforeExternal = fake.AppliedTargets.Count;
 
-            fake.CurrentMode = ChargeMode.RapidCharge;
+            fake.Snapshot.CurrentTarget = ModeTarget("Quick");
             await c.TickAsync();
 
-            Assert.Equal(writesBeforeExternal, fake.GetWriteCalls().Count);
+            Assert.Equal(writesBeforeExternal, fake.AppliedTargets.Count);
             Assert.Null(c.State.TemporarySession);
+            Assert.True(c.State.DefaultProtection.Equals(ModeTarget("Quick")));
             Assert.Equal(ChargeMode.RapidCharge, c.State.DefaultMode);
             Assert.Equal("external-change", c.LastDecision.Reason);
+            Assert.Equal(c.Localizer.T("StatusExternalAdopted"), c.StatusNotice);
 
             await c.TickAsync();
-            Assert.Equal(writesBeforeExternal, fake.GetWriteCalls().Count);
+            Assert.Equal(writesBeforeExternal, fake.AppliedTargets.Count);
 
             var logFiles = Directory.GetFiles(logDir, "battery-care-*.log");
             Assert.Single(logFiles);
@@ -144,43 +157,44 @@ namespace TopUpGuard.Tests
         [Fact]
         public async Task AutoWriteFailure_WithinCooldown_SkipsSameTargetAutoWrite()
         {
-            FakeBatteryController fake = null;
-            var clock = new ClockBox(DateTimeOffset.UtcNow);
-            var c = await CreateCooldownFailedCoordinator(clock, (f, fp) => { fake = f; });
-            fake.FailWritesRemaining = 0;
+            FakeProvider fake = null;
+            var clock = new ClockBox(FixedNow);
+            var c = await CreateCooldownFailedCoordinator(clock, (f) => { fake = f; });
 
             clock.Advance(TimeSpan.FromMinutes(1));
             await c.TickAsync();
 
-            Assert.Single(fake.GetWriteCalls());
+            Assert.Single(fake.AppliedTargets);
             Assert.Equal("cooldown-skip", c.LastDecision.Reason);
-            Assert.Equal(ChargeMode.Normal, c.LastSnapshot.Mode);
+            Assert.True(ModeTarget("Normal").Equals(c.LastSnapshot.CurrentTarget));
         }
 
         [Fact]
         public async Task AutoWriteCooldown_AfterTwoMinutes_AllowsRetry_AndManualBypassesCooldown()
         {
-            FakeBatteryController fake1 = null;
-            var clock1 = new ClockBox(DateTimeOffset.UtcNow);
-            var c1 = await CreateCooldownFailedCoordinator(clock1, (f, fp) => { fake1 = f; });
-            fake1.FailWritesRemaining = 0;
+            FakeProvider fake1 = null;
+            var clock1 = new ClockBox(FixedNow);
+            var c1 = await CreateCooldownFailedCoordinator(clock1, (f) => { fake1 = f; });
+            fake1.ApplyException = null;
 
             clock1.Advance(TopUpGuard.Service.BatteryCoordinator.AutoFailureCooldown + TimeSpan.FromSeconds(1));
             await c1.TickAsync();
 
-            Assert.Equal(2, fake1.GetWriteCalls().Count);
-            Assert.Equal(ChargeMode.Conservation, fake1.CurrentMode);
+            Assert.Equal(new[] { ModeTarget("Storage"), ModeTarget("Storage") }, fake1.AppliedTargets);
+            Assert.True(ModeTarget("Storage").Equals(fake1.Snapshot.CurrentTarget));
             Assert.Null(c1.LastError);
+            Assert.False(c1.IsInCooldown);
 
-            FakeBatteryController fake2 = null;
-            var clock2 = new ClockBox(DateTimeOffset.UtcNow);
-            var c2 = await CreateCooldownFailedCoordinator(clock2, (f, fp) => { fake2 = f; });
-            fake2.FailWritesRemaining = 0;
+            FakeProvider fake2 = null;
+            var clock2 = new ClockBox(FixedNow);
+            var c2 = await CreateCooldownFailedCoordinator(clock2, (f) => { fake2 = f; });
+            fake2.ApplyException = null;
+            Assert.True(c2.IsInCooldown);
 
-            await c2.RequestManualModeAsync(ChargeMode.Conservation);
+            await c2.RequestApplyTargetAsync(ModeTarget("Storage"));
 
-            Assert.Equal(2, fake2.GetWriteCalls().Count);
-            Assert.Equal(ChargeMode.Conservation, fake2.CurrentMode);
+            Assert.Equal(new[] { ModeTarget("Storage"), ModeTarget("Storage") }, fake2.AppliedTargets);
+            Assert.True(ModeTarget("Storage").Equals(fake2.Snapshot.CurrentTarget));
             Assert.Null(c2.LastError);
         }
 
@@ -188,17 +202,17 @@ namespace TopUpGuard.Tests
         public async Task RapidManualRequests_DropsStaleQueuedCommands_KeepsLatest()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.RapidCharge };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var inner = NewLenovoFake(ModeTarget("Quick"));
+            var fake = new GateProvider(inner);
+            var c = NewCoordinator(fake, file);
             await c.InitializeAsync();
 
             fake.BlockFirstWrite = true;
-            var t1 = c.RequestManualModeAsync(ChargeMode.Conservation);
+            var t1 = c.RequestApplyTargetAsync(ModeTarget("Storage"));
             Assert.True(fake.WriteStarted.Wait(TimeSpan.FromSeconds(2)));
 
-            var t2 = c.RequestManualModeAsync(ChargeMode.Normal);
-            var t3 = c.RequestManualModeAsync(ChargeMode.RapidCharge);
+            var t2 = c.RequestApplyTargetAsync(ModeTarget("Normal"));
+            var t3 = c.RequestApplyTargetAsync(ModeTarget("Quick"));
 
             fake.ReleaseFirstWrite.Set();
             var all = Task.WhenAll(t1, t2, t3);
@@ -206,27 +220,60 @@ namespace TopUpGuard.Tests
             Assert.Same(all, done);
             await all;
 
-            Assert.Equal(new[] { ChargeMode.Conservation, ChargeMode.RapidCharge }, fake.GetWriteCalls());
-            Assert.Equal(ChargeMode.RapidCharge, fake.CurrentMode);
+            Assert.Equal(new[] { ModeTarget("Storage"), ModeTarget("Quick") }, fake.GetWriteCalls());
+            Assert.True(ModeTarget("Quick").Equals(fake.Snapshot.CurrentTarget));
+            Assert.True(c.State.DefaultProtection.Equals(ModeTarget("Quick")));
+        }
+
+        [Fact]
+        public async Task SlowCancelThenRapidManual_LastIntentWinsWithoutInversion()
+        {
+            var file = NextFile();
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            });
+            var inner = NewLenovoFake(ModeTarget("Storage"));
+            var fake = new GateProvider(inner);
+            var c = NewCoordinator(fake, file);
+            await c.InitializeAsync();
+            await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
+            Assert.NotNull(c.State.TemporarySession);
+
+            fake.BlockNextWriteOnce = true;
+            var cancelTask = c.RequestCancelTopUpAsync();
+            Assert.True(fake.WriteStarted.Wait(TimeSpan.FromSeconds(2)));
+
+            var manualTask = c.RequestApplyTargetAsync(ModeTarget("Quick"));
+            fake.ReleaseFirstWrite.Set();
+            var all = Task.WhenAll(cancelTask, manualTask);
+            Assert.Same(all, await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(5))));
+            await all;
+
+            Assert.Null(c.State.TemporarySession);
+            Assert.True(c.State.DefaultProtection.Equals(ModeTarget("Quick")));
+            Assert.True(ModeTarget("Quick").Equals(fake.Snapshot.CurrentTarget));
+            Assert.True(ModeTarget("Quick").Equals(fake.GetWriteCalls().Last()));
         }
 
         [Fact]
         public async Task FailedTopUpStart_DoesNotCommitOrPersistActiveSession()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
+            var fake = NewLenovoFake(ModeTarget("Storage"));
             var store = new StateStore(file);
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, store, logger);
+            var c = NewCoordinator(fake, file, store: store);
 
             await c.InitializeAsync();
-            fake.FailWritesRemaining = 1;
+            fake.FailAppliesRemaining = 1;
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
 
             Assert.Null(c.State.TemporarySession);
             Assert.Null(store.Load().TemporarySession);
             Assert.NotNull(c.LastError);
-            Assert.Equal(ChargeMode.Conservation, fake.CurrentMode);
+            Assert.True(ModeTarget("Storage").Equals(fake.Snapshot.CurrentTarget));
             Assert.NotEqual(System.Drawing.Color.DarkOrange, TopUpGuard.UI.TrayIconRenderer.AccentFor(c.LastSnapshot, c.State, DateTimeOffset.UtcNow));
         }
 
@@ -234,51 +281,77 @@ namespace TopUpGuard.Tests
         public async Task FailedCancelTopUp_DoesNotCommitClearedSession()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
+            var fake = NewLenovoFake(ModeTarget("Storage"));
             var store = new StateStore(file);
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, store, logger);
+            var c = NewCoordinator(fake, file, store: store);
 
             await c.InitializeAsync();
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
             Assert.NotNull(c.State.TemporarySession);
 
-            fake.FailWritesRemaining = 1;
+            fake.FailAppliesRemaining = 1;
             await c.RequestCancelTopUpAsync();
 
             Assert.NotNull(c.State.TemporarySession);
             Assert.NotNull(store.Load().TemporarySession);
             Assert.NotNull(c.LastError);
-            Assert.Equal(ChargeMode.Normal, c.LastSnapshot.Mode);
+            Assert.True(ModeTarget("Normal").Equals(c.LastSnapshot.CurrentTarget));
         }
 
         [Fact]
-        public async Task FailedManualMode_DoesNotPersistUnconfirmedDefaultMode()
+        public async Task FailedSetProtection_DoesNotPersistUnconfirmedDefaultProtection()
         {
             var file = NextFile();
-            new StateStore(file).Save(new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation });
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            });
+            var fake = NewLenovoFake(ModeTarget("Storage"));
             var store = new StateStore(file);
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, store, logger);
+            var c = NewCoordinator(fake, file, store: store);
 
             await c.InitializeAsync();
-            fake.FailWritesRemaining = 1;
-            await c.RequestManualModeAsync(ChargeMode.RapidCharge);
+            fake.FailAppliesRemaining = 1;
+            await c.RequestApplyTargetAsync(ModeTarget("Quick"));
 
-            Assert.Equal(ChargeMode.Conservation, c.State.DefaultMode);
-            Assert.Equal(ChargeMode.Conservation, store.Load().DefaultMode);
-            Assert.Equal(ChargeMode.Conservation, fake.CurrentMode);
+            Assert.True(ModeTarget("Storage").Equals(c.State.DefaultProtection));
+            Assert.True(ModeTarget("Storage").Equals(store.Load().DefaultProtection));
+            Assert.True(ModeTarget("Storage").Equals(fake.Snapshot.CurrentTarget));
             Assert.NotNull(c.LastError);
+        }
+
+        [Fact]
+        public async Task ManualApplyTarget_UpdatesDefaultProtectionAndClearsSession()
+        {
+            var file = NextFile();
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var store = new StateStore(file);
+            var c = NewCoordinator(fake, file, store: store);
+
+            await c.InitializeAsync();
+            await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
+            Assert.NotNull(c.State.TemporarySession);
+
+            var range = new ProtectionTarget { Kind = "range", StartPercent = 50, StopPercent = 85 };
+            fake.SupportedPredicate = t => t != null;
+            await c.RequestApplyTargetAsync(range);
+
+            Assert.True(range.Equals(c.State.DefaultProtection));
+            Assert.True(range.Equals(store.Load().DefaultProtection));
+            Assert.Null(c.State.TemporarySession);
+            Assert.Null(store.Load().TemporarySession);
+            Assert.True(c.State.HasUserPreference);
+            Assert.True(range.Equals(c.LastSnapshot.CurrentTarget));
         }
 
         [Fact]
         public async Task StateProperty_ReturnedSnapshot_DoesNotMutateWhenLaterOperationsRun()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
             var snapshotBefore = c.State;
@@ -288,22 +361,30 @@ namespace TopUpGuard.Tests
 
             Assert.Null(snapshotBefore.TemporarySession);
             Assert.NotNull(c.State.TemporarySession);
+            Assert.NotSame(snapshotBefore.DefaultProtection, c.State.DefaultProtection);
         }
 
         [Fact]
         public async Task Startup_WhenFirstReadUnknown_DoesNotCorruptBaselineOrDefaultMode()
         {
             var file = NextFile();
-            new StateStore(file).Save(new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation });
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Normal, UnknownReadsRemaining = 1 };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            });
+            var fake = NewLenovoFake(ModeTarget("Normal"));
+            fake.Snapshot.BlockWritesForUnknownState = true;
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
             Assert.Equal("mode-unknown", c.LastDecision.Reason);
 
+            fake.Snapshot.BlockWritesForUnknownState = false;
             await c.TickAsync();
 
+            Assert.True(ModeTarget("Storage").Equals(c.State.DefaultProtection));
             Assert.Equal(ChargeMode.Conservation, c.State.DefaultMode);
             Assert.NotEqual("external-change", c.LastDecision.Reason);
             Assert.NotEqual("mode-unknown", c.LastDecision.Reason);
@@ -313,53 +394,58 @@ namespace TopUpGuard.Tests
         public async Task ReadFailure_ThenExternalChangeDuringOutage_IsDetectedAsExternalChange()
         {
             var file = NextFile();
-            new StateStore(file).Save(new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation, RespectExternalModeChange = true });
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                RespectExternalModeChange = true
+            });
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
-            Assert.Empty(fake.GetWriteCalls());
+            Assert.Empty(fake.AppliedTargets);
 
-            fake.OnReadFailure = () => { fake.CurrentMode = ChargeMode.Normal; };
-            fake.FailReadsRemaining = 1;
+            fake.Snapshot.CurrentTarget = ModeTarget("Normal");
+            fake.ReadException = new BatteryControlException("simulated read failure");
             await c.TickAsync();
             Assert.NotNull(c.LastError);
+            Assert.Null(c.LastDecision.Target);
 
+            fake.ReadException = null;
             await c.TickAsync();
 
             Assert.Equal("external-change", c.LastDecision.Reason);
-            Assert.Equal(ChargeMode.Normal, c.State.DefaultMode);
-            Assert.Empty(fake.GetWriteCalls());
+            Assert.True(ModeTarget("Normal").Equals(c.State.DefaultProtection));
+            Assert.Empty(fake.AppliedTargets);
         }
 
         [Fact]
         public async Task ManualRequest_WhenSnapshotModeUnknown_BlocksHardwareWrite()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
-            fake.CurrentMode = ChargeMode.Unknown;
+            fake.Snapshot.BlockWritesForUnknownState = true;
+            fake.Snapshot.CurrentTarget = null;
 
-            await c.RequestManualModeAsync(ChargeMode.Normal);
+            await c.RequestApplyTargetAsync(ModeTarget("Normal"));
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(1), true, true);
 
-            Assert.Empty(fake.GetWriteCalls());
+            Assert.Empty(fake.AppliedTargets);
             Assert.Null(c.State.TemporarySession);
-            Assert.Equal(ChargeMode.Conservation, c.State.DefaultMode);
+            Assert.True(ModeTarget("Storage").Equals(c.State.DefaultProtection));
         }
 
         [Fact]
         public async Task UpdateThemeAndTopUpSettings_DoNotWriteHardware_AndPersist()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
+            var fake = NewLenovoFake(ModeTarget("Storage"));
             var store = new StateStore(file);
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, store, logger);
+            var c = NewCoordinator(fake, file, store: store);
             var updates = 0;
             c.StateUpdated += (s, e) => updates++;
 
@@ -367,7 +453,7 @@ namespace TopUpGuard.Tests
             Assert.True(await c.UpdateThemeAsync("light"));
             Assert.True(await c.UpdateTopUpSettingsAsync(60, false, true));
 
-            Assert.Empty(fake.GetWriteCalls());
+            Assert.Empty(fake.AppliedTargets);
             Assert.Equal("light", c.State.ThemeName);
             Assert.Equal(60, c.State.TopUpDurationMinutes);
             Assert.False(c.State.DefaultRestoreOnFull);
@@ -384,9 +470,8 @@ namespace TopUpGuard.Tests
         public async Task UpdateTopUpSettings_WhenSessionActive_ReturnsFalseAndKeepsSessionUnchanged()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, false);
@@ -402,20 +487,19 @@ namespace TopUpGuard.Tests
         public async Task StatusNotice_ReflectsManualTopUpAndAutoFullRestore_NotOverwrittenBySteadyTick()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Normal, Percent = 50 };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
-
+            var fake = NewLenovoFake(ModeTarget("Normal"), percent: 50);
+            var c = NewCoordinator(fake, file);
             await c.InitializeAsync();
-            await c.RequestManualModeAsync(ChargeMode.Conservation);
+
+            await c.RequestApplyTargetAsync(ModeTarget("Storage"));
             Assert.Contains("日常养护", c.StatusNotice);
 
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
             Assert.Contains("临时充满", c.StatusNotice);
 
-            fake.Percent = 99;
+            fake.Snapshot.Percent = 99;
             await c.TickAsync();
-            Assert.True(c.StatusNotice.Contains("自动恢复") || c.StatusNotice.Contains("99"), "notice was: " + c.StatusNotice);
+            Assert.Contains("自动恢复", c.StatusNotice);
 
             var savedNotice = c.StatusNotice;
             await c.TickAsync();
@@ -427,13 +511,13 @@ namespace TopUpGuard.Tests
         public async Task IsManualBusy_IsTrueDuringSlowHardwareWrite_AndFalseAfterCompletion()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var inner = NewLenovoFake(ModeTarget("Storage"));
+            var fake = new GateProvider(inner);
+            var c = NewCoordinator(fake, file);
             await c.InitializeAsync();
 
             fake.BlockNextWriteOnce = true;
-            var task = c.RequestManualModeAsync(ChargeMode.Normal);
+            var task = c.RequestApplyTargetAsync(ModeTarget("Normal"));
             var deadline = DateTime.UtcNow.AddSeconds(3);
             while (!fake.WriteStarted.IsSet && DateTime.UtcNow < deadline)
             {
@@ -450,9 +534,10 @@ namespace TopUpGuard.Tests
         [Fact]
         public async Task IsInCooldown_TrueAfterAutoWriteFailure_FalseAfterCooldownExpires()
         {
-            FakeBatteryController fake = null;
-            var clock = new ClockBox(DateTimeOffset.UtcNow);
-            var c = await CreateCooldownFailedCoordinator(clock, (f, fp) => { fake = f; });
+            FakeProvider fake = null;
+            var clock = new ClockBox(FixedNow);
+            var c = await CreateCooldownFailedCoordinator(clock, (f) => { fake = f; });
+            GC.KeepAlive(fake);
 
             Assert.True(c.IsInCooldown);
             clock.Advance(TimeSpan.FromMinutes(1));
@@ -467,9 +552,13 @@ namespace TopUpGuard.Tests
         public async Task AutoRestored_OriginalBehaviorCountAndReasonStillHeld()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation, Percent = 50 };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage")
+            });
+            var fake = NewLenovoFake(ModeTarget("Storage"), percent: 50);
+            var c = NewCoordinator(fake, file);
 
             var reasons = new List<string>();
             var notices = new List<string>();
@@ -488,7 +577,7 @@ namespace TopUpGuard.Tests
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
             Assert.Empty(reasons);
 
-            fake.Percent = 99;
+            fake.Snapshot.Percent = 99;
             await c.TickAsync();
             Assert.Single(reasons);
             Assert.Equal("topup-full", reasons[0]);
@@ -499,20 +588,67 @@ namespace TopUpGuard.Tests
         }
 
         [Fact]
+        public async Task TopUpThreeRestoreTriggers_FullUnplugTimeout_FireAutoRestoredOnceEach()
+        {
+            var cases = new[]
+            {
+                new { Kind = "full", Reason = "topup-full", Key = "AutoRestoreFull" },
+                new { Kind = "unplug", Reason = "topup-unplug", Key = "AutoRestoreUnplug" },
+                new { Kind = "timeout", Reason = "topup-timeout", Key = "AutoRestoreTimeout" }
+            };
+
+            foreach (var item in cases)
+            {
+                var file = NextFile();
+                var clock = new ClockBox(FixedNow);
+                var fake = NewLenovoFake(ModeTarget("Storage"), percent: 50);
+                fake.Snapshot.IsAcOnline = true;
+                var c = NewCoordinator(fake, file, clock: () => clock.Value);
+
+                var fired = new List<string>();
+                c.AutoRestored += (r, n) => { lock (fired) { fired.Add(r + "|" + n); } };
+
+                await c.InitializeAsync();
+                await c.RequestStartTopUpAsync(TimeSpan.FromHours(1), true, true);
+                Assert.NotNull(c.State.TemporarySession);
+
+                if (item.Kind == "full") fake.Snapshot.Percent = 99;
+                else if (item.Kind == "unplug") fake.Snapshot.IsAcOnline = false;
+                else clock.Advance(TimeSpan.FromHours(2));
+
+                await c.TickAsync();
+
+                Assert.Single(fired);
+                Assert.StartsWith(item.Reason + "|", fired[0], StringComparison.Ordinal);
+                Assert.Null(c.State.TemporarySession);
+                Assert.True(ModeTarget("Storage").Equals(fake.Snapshot.CurrentTarget));
+                var expectedNotice = c.Localizer.F(item.Key, c.Localizer.T("ModeStorageTitle"));
+                Assert.Equal(expectedNotice, c.StatusNotice);
+
+                await c.TickAsync();
+                Assert.Single(fired);
+            }
+        }
+
+        [Fact]
         public async Task ExternalChange_ClearsPreviousLastError()
         {
             var file = NextFile();
-            new StateStore(file).Save(new PolicyState { RespectExternalModeChange = true });
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                RespectExternalModeChange = true
+            });
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
-            fake.FailWritesRemaining = 1;
-            await c.RequestManualModeAsync(ChargeMode.Normal);
+            fake.FailAppliesRemaining = 1;
+            await c.RequestApplyTargetAsync(ModeTarget("Normal"));
             Assert.NotNull(c.LastError);
 
-            fake.CurrentMode = ChargeMode.RapidCharge;
+            fake.Snapshot.CurrentTarget = ModeTarget("Quick");
             await c.TickAsync();
 
             Assert.Null(c.LastError);
@@ -523,33 +659,32 @@ namespace TopUpGuard.Tests
         [Fact]
         public async Task AutoFailureCooldown_ExternalChangeDuringCooldown_ClearsCooldownAndError()
         {
-            FakeBatteryController fake = null;
-            var clock = new ClockBox(DateTimeOffset.UtcNow);
-            var c = await CreateCooldownFailedCoordinator(clock, (f, fp) => { fake = f; }, true);
+            FakeProvider fake = null;
+            var clock = new ClockBox(FixedNow);
+            var c = await CreateCooldownFailedCoordinator(clock, (f) => { fake = f; }, true);
             Assert.True(c.IsInCooldown);
-            fake.FailWritesRemaining = 0;
+            fake.ApplyException = null;
 
-            fake.CurrentMode = ChargeMode.RapidCharge;
+            fake.Snapshot.CurrentTarget = ModeTarget("Quick");
             await c.TickAsync();
 
             Assert.False(c.IsInCooldown);
             Assert.Null(c.LastError);
             Assert.Contains("外部", c.StatusNotice);
-            Assert.Equal(ChargeMode.RapidCharge, c.State.DefaultMode);
+            Assert.True(ModeTarget("Quick").Equals(c.State.DefaultProtection));
         }
 
         [Fact]
         public async Task RequestStartTopUp_WhenAlreadyActive_PreservesSessionAndWritesNothing()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(1), false, true);
             var deadline = c.State.TemporarySession.DeadlineUtc;
-            var writesBefore = fake.GetWriteCalls().Count;
+            var writesBefore = fake.AppliedTargets.Count;
 
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(3), true, false);
 
@@ -557,7 +692,7 @@ namespace TopUpGuard.Tests
             Assert.Equal(deadline, c.State.TemporarySession.DeadlineUtc);
             Assert.False(c.State.TemporarySession.RestoreOnFull);
             Assert.True(c.State.TemporarySession.RestoreOnUnplug);
-            Assert.Equal(writesBefore, fake.GetWriteCalls().Count);
+            Assert.Equal(writesBefore, fake.AppliedTargets.Count);
             Assert.Contains("已在进行", c.StatusNotice);
         }
 
@@ -565,9 +700,8 @@ namespace TopUpGuard.Tests
         public async Task EnqueueLocalUpdate_RunsQueuedActionsStrictlyInFifoOrder()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             var methods = typeof(TopUpGuard.Service.BatteryCoordinator).GetMethods(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
             System.Reflection.MethodInfo method = null;
@@ -595,12 +729,42 @@ namespace TopUpGuard.Tests
         }
 
         [Fact]
+        public async Task UpdateTopUpSettings_PublicCalls_ExecuteInFifoOrderWhenFirstIsSlow()
+        {
+            var file = NextFile();
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
+            await c.InitializeAsync();
+
+            using (var gate = new ManualResetEventSlim(false))
+            {
+                var enqueue = typeof(BatteryCoordinator).GetMethods(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                    .First(m => m.Name == "EnqueueLocalUpdate" && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(Func<bool>));
+
+                var slowFirst = (Task<bool>)enqueue.Invoke(c, new object[] { (Func<bool>)(() => { gate.Wait(TimeSpan.FromSeconds(5)); return true; }) });
+                var t1 = c.UpdateTopUpSettingsAsync(60, false, false);
+                var t2 = c.UpdateTopUpSettingsAsync(180, true, true);
+
+                await Task.Delay(150);
+                Assert.False(slowFirst.IsCompleted);
+                Assert.False(t1.IsCompleted);
+                Assert.False(t2.IsCompleted);
+
+                gate.Set();
+                var results = await Task.WhenAll(slowFirst, t1, t2);
+                Assert.True(results[1]);
+                Assert.True(results[2]);
+                Assert.Equal(180, c.State.TopUpDurationMinutes);
+                Assert.Equal(180, new StateStore(file).Load().TopUpDurationMinutes);
+            }
+        }
+
+        [Fact]
         public async Task UpdateTopUpSettings_SaveFailure_RollsBackMemoryAndKeepsErrorNotice()
         {
             var file = NewCollidingStorePath();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetTempPath(), "BatteryCareTests", Guid.NewGuid().ToString("N"), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
             await c.InitializeAsync();
 
             var ok = await c.UpdateTopUpSettingsAsync(60, false, false);
@@ -620,9 +784,8 @@ namespace TopUpGuard.Tests
         public async Task UpdateTheme_SaveFailure_KeepsPreviousThemeAndConsistentErrorView()
         {
             var file = NewCollidingStorePath();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetTempPath(), "BatteryCareTests", Guid.NewGuid().ToString("N"), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
             await c.InitializeAsync();
 
             var ok = await c.UpdateThemeAsync("light");
@@ -638,34 +801,65 @@ namespace TopUpGuard.Tests
         }
 
         [Fact]
-        public async Task ManualCommand_WhenStateFileSaveFails_DoesNotShowPureSuccessNotice()
+        public async Task ManualTarget_WhenStateFileSaveFails_DoesNotShowPureSuccessNoticeAndRollsBackMemory()
         {
             var file = NewCollidingStorePath();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetTempPath(), "BatteryCareTests", Guid.NewGuid().ToString("N"), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
             await c.InitializeAsync();
+            var before = c.State;
 
-            await c.RequestManualModeAsync(ChargeMode.Normal);
+            await c.RequestApplyTargetAsync(ModeTarget("Normal"));
 
-            Assert.Equal(ChargeMode.Normal, fake.CurrentMode);
+            Assert.True(ModeTarget("Normal").Equals(fake.Snapshot.CurrentTarget));
             Assert.NotNull(c.LastError);
             Assert.Contains("保存", c.StatusNotice);
+            Assert.Equal(before.DefaultProtection, c.State.DefaultProtection);
+            Assert.Equal(before.HasUserPreference, c.State.HasUserPreference);
             var vm = BuildVmFrom(c, false);
             Assert.Equal(AccentTone.Coral, vm.StatusTone);
+        }
+
+        [Fact]
+        public async Task ApplyDecision_SaveFailureAfterHealthyInit_RollsBackMemoryStateAndKeepsErrorNotice()
+        {
+            var file = NextFile();
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            });
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
+            await c.InitializeAsync();
+            Assert.True(ModeTarget("Storage").Equals(c.State.DefaultProtection));
+
+            File.Delete(file);
+            Directory.CreateDirectory(file);
+
+            var settingsOk = await c.UpdateTopUpSettingsAsync(60, false, false);
+            Assert.False(settingsOk);
+            Assert.Equal(120, c.State.TopUpDurationMinutes);
+
+            await c.RequestApplyTargetAsync(ModeTarget("Normal"));
+            Assert.True(ModeTarget("Normal").Equals(fake.Snapshot.CurrentTarget));
+            Assert.True(ModeTarget("Storage").Equals(c.State.DefaultProtection));
+            Assert.NotNull(c.LastError);
+            Assert.Contains("保存", c.StatusNotice);
         }
 
         [Fact]
         public async Task ReportLocalNotice_DuringSlowHardwareWrite_DoesNotBlockOnGate()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var inner = NewLenovoFake(ModeTarget("Storage"));
+            var fake = new GateProvider(inner);
+            var c = NewCoordinator(fake, file);
             await c.InitializeAsync();
 
             fake.BlockNextWriteOnce = true;
-            var slowWrite = c.RequestManualModeAsync(ChargeMode.Normal);
+            var slowWrite = c.RequestApplyTargetAsync(ModeTarget("Normal"));
             var deadline = DateTime.UtcNow.AddSeconds(3);
             while (!fake.WriteStarted.IsSet && DateTime.UtcNow < deadline) await Task.Delay(10);
             Assert.True(fake.WriteStarted.IsSet);
@@ -678,19 +872,18 @@ namespace TopUpGuard.Tests
             await slowWrite;
 
             Assert.True(sw.ElapsedMilliseconds < 400, "ReportLocalNotice blocked for " + sw.ElapsedMilliseconds + " ms");
-            Assert.True(c.StatusNotice == "ui immediate" || c.StatusNotice != null);
+            Assert.NotNull(c.StatusNotice);
         }
 
         [Fact]
         public async Task ReportLocalNotice_SuccessAfterError_ProducesConsistentGreenStatus()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
             await c.InitializeAsync();
-            fake.FailWritesRemaining = 1;
-            await c.RequestManualModeAsync(ChargeMode.Normal);
+            fake.FailAppliesRemaining = 1;
+            await c.RequestApplyTargetAsync(ModeTarget("Normal"));
             Assert.NotNull(c.LastError);
 
             c.ReportLocalNotice("电池报告已导出");
@@ -718,12 +911,11 @@ namespace TopUpGuard.Tests
         public async Task AutoRestored_StrictOutsideLock_CallbackBlocksWhileGateRemainsUsable()
         {
             var file = NextFile();
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Conservation, Percent = 50 };
-            var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger);
+            var fake = NewLenovoFake(ModeTarget("Storage"), percent: 50);
+            var c = NewCoordinator(fake, file);
             await c.InitializeAsync();
             await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
-            fake.Percent = 99;
+            fake.Snapshot.Percent = 99;
 
             using (var entered = new ManualResetEventSlim(false))
             using (var release = new ManualResetEventSlim(false))
@@ -765,6 +957,327 @@ namespace TopUpGuard.Tests
                     try { await tickTask; } catch { }
                 }
             }
+        }
+
+        [Fact]
+        public async Task PendingReboot_AppliedFromProvider_CommitsSessionAndDefaultProtectionWithoutErrorOrCooldown()
+        {
+            var file = NextFile();
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            });
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            fake.NextApplyResult = new ApplyResult { Status = ApplyStatus.PendingReboot };
+            var store = new StateStore(file);
+            var c = NewCoordinator(fake, file, store: store);
+
+            await c.InitializeAsync();
+            await c.RequestStartTopUpAsync(TimeSpan.FromHours(2), true, true);
+
+            Assert.NotNull(c.State.TemporarySession);
+            Assert.NotNull(store.Load().TemporarySession);
+            Assert.Null(c.LastError);
+            Assert.False(c.IsInCooldown);
+            var zh = new Localizer("zh-CN");
+            Assert.Equal(zh.T("StatusPendingRebootApplied"), c.StatusNotice);
+            Assert.Contains("重启", c.StatusNotice);
+
+            fake.ApplyException = new BatteryControlException("must not write again while pending");
+            var writesBeforeTick = fake.AppliedTargets.Count;
+            await c.TickAsync();
+
+            Assert.Equal(writesBeforeTick, fake.AppliedTargets.Count);
+            Assert.Null(c.LastDecision.Target);
+            Assert.NotNull(c.State.TemporarySession);
+
+            fake.ApplyException = null;
+            await c.RequestApplyTargetAsync(ModeTarget("Quick"));
+            Assert.True(ModeTarget("Quick").Equals(c.State.DefaultProtection));
+            Assert.True(ModeTarget("Quick").Equals(store.Load().DefaultProtection));
+            Assert.Null(c.State.TemporarySession);
+            Assert.Null(c.LastError);
+            Assert.False(c.IsInCooldown);
+        }
+
+        [Fact]
+        public async Task PendingReboot_ClearsExistingSessionOnRestore_CommitsClearedSessionToDisk()
+        {
+            var file = NextFile();
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation,
+                TemporarySession = new TemporaryTopUpSession
+                {
+                    StartedUtc = FixedNow,
+                    DeadlineUtc = FixedNow.AddHours(2),
+                    RestoreOnFull = true,
+                    RestoreOnUnplug = true,
+                    RestoreTargetSnapshot = ModeTarget("Storage")
+                }
+            });
+            var fake = NewLenovoFake(ModeTarget("Normal"), percent: 50);
+            var store = new StateStore(file);
+            var c = NewCoordinator(fake, file, store: store, clock: () => FixedNow);
+
+            await c.InitializeAsync();
+            Assert.NotNull(c.State.TemporarySession);
+
+            fake.NextApplyResult = new ApplyResult { Status = ApplyStatus.PendingReboot };
+            fake.Snapshot.Percent = 99;
+            await c.TickAsync();
+
+            Assert.Null(c.State.TemporarySession);
+            Assert.Null(store.Load().TemporarySession);
+            Assert.Null(c.LastError);
+            Assert.False(c.IsInCooldown);
+            Assert.True(ModeTarget("Storage").Equals(c.LastSnapshot.CurrentTarget));
+        }
+
+        [Fact]
+        public async Task CacheReadbackOnly_AppendedToStatusNoticeWithoutBreakingPendingExactNotice()
+        {
+            var file = NextFile();
+            new StateStore(file).Save(new PolicyState { HasUserPreference = true, DefaultProtection = ModeTarget("Storage") });
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
+
+            await c.InitializeAsync();
+            fake.NextApplyResult = new ApplyResult { Status = ApplyStatus.Applied, IsReadbackCacheOnly = true };
+            await c.RequestApplyTargetAsync(ModeTarget("Normal"));
+
+            Assert.EndsWith(c.Localizer.T("CacheReadbackSuffix"), c.StatusNotice, StringComparison.Ordinal);
+            Assert.True(c.StatusNotice.Length > c.Localizer.T("CacheReadbackSuffix").Length);
+            Assert.Null(c.LastError);
+        }
+
+        [Fact]
+        public async Task RequiresElevation_NonAdminShowsRestartGuidance_EntersCooldown()
+        {
+            var file = NextFile();
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage")
+            });
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var clock = new ClockBox(FixedNow);
+            var store = new StateStore(file);
+            var c = new BatteryCoordinator(
+                fake,
+                store,
+                new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs")),
+                localizer: new Localizer("zh-CN"),
+                clock: () => clock.Value,
+                isAdminProcess: () => false);
+
+            await c.InitializeAsync();
+            fake.SupportedPredicate = t => t != null && fake.IsControlAvailable;
+            fake.ApplyException = new RequiresElevationException("denied");
+            var target = new ProtectionTarget { Kind = "stop", StopPercent = 70 };
+
+            await c.RequestApplyTargetAsync(target);
+
+            var zh = new Localizer("zh-CN");
+            Assert.Equal(zh.T("ErrorRequiresElevation"), c.StatusNotice);
+            Assert.Contains("以管理员身份重启", c.StatusNotice);
+            Assert.True(c.IsInCooldown);
+            Assert.NotNull(c.LastError);
+            Assert.True(ModeTarget("Storage").Equals(c.State.DefaultProtection));
+            Assert.True(ModeTarget("Storage").Equals(store.Load().DefaultProtection));
+            Assert.Single(fake.AppliedTargets);
+
+            fake.ApplyException = null;
+            fake.Snapshot.CurrentTarget = ModeTarget("Normal");
+            await c.TickAsync();
+
+            Assert.Single(fake.AppliedTargets);
+            Assert.Equal("cooldown-skip", c.LastDecision.Reason);
+            Assert.True(c.IsInCooldown);
+        }
+
+        [Fact]
+        public async Task IsAdminShowsStillRejected()
+        {
+            var file = NextFile();
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage")
+            });
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = new BatteryCoordinator(
+                fake,
+                new StateStore(file),
+                new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs")),
+                localizer: new Localizer("zh-CN"),
+                isAdminProcess: () => true);
+
+            await c.InitializeAsync();
+            fake.ApplyException = new RequiresElevationException("denied");
+            await c.RequestApplyTargetAsync(ModeTarget("Quick"));
+
+            var zh = new Localizer("zh-CN");
+            Assert.Equal(zh.T("ErrorAlreadyAdminWriteRejected"), c.StatusNotice);
+            Assert.DoesNotContain("重启", c.StatusNotice);
+            Assert.True(c.IsInCooldown);
+            Assert.True(ModeTarget("Storage").Equals(c.State.DefaultProtection));
+            Assert.Single(fake.AppliedTargets);
+        }
+
+        [Fact]
+        public async Task ReadFailure_SnapshotReadThrows_BatteryControlExceptionHandledGracefully()
+        {
+            var file = NextFile();
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage")
+            });
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
+
+            await c.InitializeAsync();
+            var before = c.State;
+
+            fake.ReadException = new BatteryControlException("read fail");
+            await c.TickAsync();
+
+            Assert.NotNull(c.LastError);
+            Assert.Equal(before.DefaultProtection, c.State.DefaultProtection);
+            Assert.Equal(before.HasUserPreference, c.State.HasUserPreference);
+            Assert.NotNull(c.LastSnapshot);
+            Assert.Null(c.LastDecision.Target);
+            Assert.False(string.IsNullOrEmpty(c.StatusNotice));
+        }
+
+        [Fact]
+        public async Task UpdateLanguageAsync_PersistsPreferenceAndUsesLocalizer()
+        {
+            var file = NextFile();
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var sharedLocalizer = new Localizer("zh-CN");
+            var store = new StateStore(file);
+            var c = new BatteryCoordinator(
+                fake,
+                store,
+                new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs")),
+                localizer: sharedLocalizer);
+
+            await c.InitializeAsync();
+            Assert.True(await c.UpdateLanguageAsync("en-US"));
+            Assert.Equal("en-US", c.Localizer.Language);
+            Assert.Equal("en-US", sharedLocalizer.Language);
+            Assert.Equal("en-US", store.Load().LanguagePreference);
+            Assert.Equal("en-US", c.State.LanguagePreference);
+
+            await Assert.ThrowsAsync<ArgumentException>(() => c.UpdateLanguageAsync("klingon"));
+            await Assert.ThrowsAsync<ArgumentException>(() => c.UpdateLanguageAsync("ZH-CN"));
+            Assert.Equal("en-US", c.Localizer.Language);
+            Assert.Equal("en-US", store.Load().LanguagePreference);
+        }
+
+        [Fact]
+        public async Task UpdateLanguageAsync_DefaultLocalizerIsIndependentPerCoordinator()
+        {
+            var f1 = NextFile();
+            var f2 = NextFile();
+            var c1 = new BatteryCoordinator(NewLenovoFake(ModeTarget("Storage")), new StateStore(f1), new AppLogger(Path.Combine(Path.GetDirectoryName(f1), "logs")));
+            var c2 = new BatteryCoordinator(NewLenovoFake(ModeTarget("Storage")), new StateStore(f2), new AppLogger(Path.Combine(Path.GetDirectoryName(f2), "logs")));
+
+            Assert.Equal("zh-CN", c2.Localizer.Language);
+            Assert.True(await c1.UpdateLanguageAsync("en-US"));
+            Assert.Equal("en-US", c1.Localizer.Language);
+            Assert.Equal("zh-CN", c2.Localizer.Language);
+        }
+
+        [Fact]
+        public async Task UpdateLanguageAsync_SaveFailure_RollsBackMemoryAndSharedLanguage()
+        {
+            var file = NewCollidingStorePath();
+            var fake = NewLenovoFake(ModeTarget("Storage"));
+            var shared = new Localizer("zh-CN");
+            var c = new BatteryCoordinator(fake, new StateStore(file), new AppLogger(Path.Combine(file, "..", "logs")), localizer: shared);
+            await c.InitializeAsync();
+
+            var ok = await c.UpdateLanguageAsync("en-US");
+
+            Assert.False(ok);
+            Assert.Equal("zh-CN", c.Localizer.Language);
+            Assert.Equal("zh-CN", shared.Language);
+            Assert.NotEqual("en-US", c.State.LanguagePreference);
+            Assert.NotNull(c.LastError);
+        }
+
+        [Fact]
+        public void PublicSurface_ExposesLockedContractsAndNoLegacyModeMethod()
+        {
+            var t = typeof(BatteryCoordinator);
+            Assert.Equal(typeof(IChargeControlProvider), t.GetProperty("Provider").PropertyType);
+            Assert.Equal(typeof(ILocalizer), t.GetProperty("Localizer").PropertyType);
+            Assert.Equal(typeof(ChargeSnapshot), t.GetProperty("LastSnapshot").PropertyType);
+            Assert.Equal(typeof(string), t.GetProperty("StoreFilePath").PropertyType);
+            Assert.NotNull(t.GetMethod("RequestApplyTargetAsync", new[] { typeof(ProtectionTarget) }));
+            Assert.NotNull(t.GetMethod("UpdateLanguageAsync", new[] { typeof(string) }));
+            Assert.Null(t.GetMethod("RequestManualModeAsync"));
+            Assert.NotNull(t.GetConstructor(new[]
+            {
+                typeof(IChargeControlProvider), typeof(StateStore), typeof(AppLogger),
+                typeof(ILocalizer), typeof(Func<DateTimeOffset>), typeof(TimeSpan?), typeof(Func<bool>)
+            }));
+            Assert.DoesNotContain(t.GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance), f => f.FieldType == typeof(IBatteryModeController));
+        }
+
+        private static ProtectionTarget ModeTarget(string id)
+        {
+            return new ProtectionTarget { Kind = "mode", OptionId = id };
+        }
+
+        private static FakeProvider NewLenovoFake(ProtectionTarget current, int? percent = 50)
+        {
+            var p = new FakeProvider
+            {
+                VendorKey = "lenovo",
+                RecommendedTarget = ModeTarget("Storage"),
+                FullTarget = ModeTarget("Normal"),
+                Snapshot = new ChargeSnapshot
+                {
+                    CurrentTarget = current?.Clone(),
+                    ActiveOptionId = current != null ? current.OptionId : null,
+                    IsAcOnline = true,
+                    IsChargingNow = false,
+                    Percent = percent
+                }
+            };
+            p.SupportedPredicate = t => t != null && p.IsControlAvailable && t.Kind == "mode"
+                && (string.Equals(t.OptionId, "Storage", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(t.OptionId, "Normal", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(t.OptionId, "Quick", StringComparison.OrdinalIgnoreCase));
+            return p;
+        }
+
+        private BatteryCoordinator NewCoordinator(FakeProvider fake, string file, string logDir = null, StateStore store = null, Func<DateTimeOffset> clock = null)
+        {
+            return new BatteryCoordinator(
+                fake,
+                store ?? new StateStore(file),
+                new AppLogger(logDir ?? Path.Combine(Path.GetDirectoryName(file), "logs")),
+                localizer: new Localizer("zh-CN"),
+                clock: clock);
+        }
+
+        private BatteryCoordinator NewCoordinator(GateProvider fake, string file, string logDir = null, StateStore store = null, Func<DateTimeOffset> clock = null)
+        {
+            return new BatteryCoordinator(
+                fake,
+                store ?? new StateStore(file),
+                new AppLogger(logDir ?? Path.Combine(Path.GetDirectoryName(file), "logs")),
+                localizer: new Localizer("zh-CN"),
+                clock: clock);
         }
 
         private DashboardViewModel BuildVmFrom(TopUpGuard.Service.BatteryCoordinator c, bool startupEnabled)
@@ -809,26 +1322,35 @@ namespace TopUpGuard.Tests
             }
         }
 
-        private async Task<TopUpGuard.Service.BatteryCoordinator> CreateCooldownFailedCoordinator(ClockBox clock, Action<FakeBatteryController, string> onCreate, bool respectExternalModeChange = false)
+        private async Task<TopUpGuard.Service.BatteryCoordinator> CreateCooldownFailedCoordinator(ClockBox clock, Action<FakeProvider> onCreate, bool respectExternalModeChange = false)
         {
             var file = NextFile();
-            new StateStore(file).Save(new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation, RespectExternalModeChange = respectExternalModeChange });
-            var fake = new FakeBatteryController { CurrentMode = ChargeMode.Normal, FailWritesRemaining = 1 };
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation,
+                RespectExternalModeChange = respectExternalModeChange
+            });
+            var fake = NewLenovoFake(ModeTarget("Normal"));
+            fake.FailException = new BatteryControlException("fake apply fail");
+            fake.FailAppliesRemaining = 1;
             var logger = new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs"));
-            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger, () => clock.Value);
+            var c = new TopUpGuard.Service.BatteryCoordinator(fake, new StateStore(file), logger, localizer: new Localizer("zh-CN"), clock: () => clock.Value);
 
-            onCreate(fake, file);
+            onCreate(fake);
             await c.InitializeAsync();
 
-            Assert.Single(fake.GetWriteCalls());
+            Assert.Single(fake.AppliedTargets);
             Assert.NotNull(c.LastError);
-            Assert.Equal(ChargeMode.Normal, fake.CurrentMode);
+            Assert.True(ModeTarget("Normal").Equals(fake.Snapshot.CurrentTarget));
             return c;
         }
 
         private string NextFile()
         {
             var dir = Path.Combine(Path.GetTempPath(), "BatteryCareTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
             _dirs.Add(dir);
             return Path.Combine(dir, "state.json");
         }
@@ -840,43 +1362,39 @@ namespace TopUpGuard.Tests
             public void Advance(TimeSpan delta) { Value = Value.Add(delta); }
         }
 
-        public sealed class FakeBatteryController : IBatteryModeController
+        private sealed class GateProvider : IChargeControlProvider
         {
             private readonly object _sync = new object();
-            private readonly List<ChargeMode> _writes = new List<ChargeMode>();
+            private readonly List<ProtectionTarget> _writeAttempts = new List<ProtectionTarget>();
+            private readonly FakeProvider _inner;
+            private bool _blockNextWriteOnce;
             private int _concurrentReads;
             private int _maxConcurrentReads;
-            private int _failWritesRemaining;
 
-            public FakeBatteryController()
+            public GateProvider(FakeProvider inner)
             {
+                _inner = inner;
                 WriteStarted = new ManualResetEventSlim(false);
                 ReleaseFirstWrite = new ManualResetEventSlim(false);
             }
 
-            public ChargeMode CurrentMode { get; set; } = ChargeMode.Normal;
-            public bool IsAcOnline { get; set; } = true;
-            public int? Percent { get; set; } = 50;
+            public FakeProvider Inner { get { return _inner; } }
+            public ChargeSnapshot Snapshot { get { return _inner.Snapshot; } }
+            public string VendorKey { get { return _inner.VendorKey; } }
+            public SupportLevel SupportLevel { get { return _inner.SupportLevel; } }
+            public LimitControlStyle ControlStyle { get { return _inner.ControlStyle; } }
+            public bool IsControlAvailable { get { return _inner.IsControlAvailable; } }
+
             public ManualResetEventSlim ReadEntered { get; set; }
             public ManualResetEventSlim ReleaseRead { get; set; }
             public ManualResetEventSlim WriteStarted { get; private set; }
             public ManualResetEventSlim ReleaseFirstWrite { get; private set; }
             public bool BlockFirstWrite { get; set; }
 
-            private bool _blockNextWriteOnce;
-            public int UnknownReadsRemaining { get; set; }
-            public int FailReadsRemaining { get; set; }
-            public Action OnReadFailure { get; set; }
             public bool BlockNextWriteOnce
             {
                 get { lock (_sync) { return _blockNextWriteOnce; } }
                 set { lock (_sync) { _blockNextWriteOnce = value; } }
-            }
-
-            public int FailWritesRemaining
-            {
-                get { lock (_sync) { return _failWritesRemaining; } }
-                set { lock (_sync) { _failWritesRemaining = value; } }
             }
 
             public int MaxConcurrentReads
@@ -884,15 +1402,21 @@ namespace TopUpGuard.Tests
                 get { lock (_sync) { return _maxConcurrentReads; } }
             }
 
-            public List<ChargeMode> GetWriteCalls()
+            public List<ProtectionTarget> GetWriteCalls()
             {
-                lock (_sync)
-                {
-                    return new List<ChargeMode>(_writes);
-                }
+                lock (_sync) { return new List<ProtectionTarget>(_writeAttempts); }
             }
 
-            public BatterySnapshot ReadSnapshot()
+            public bool TryProbe(out string reasonUnavailable) { return _inner.TryProbe(out reasonUnavailable); }
+            public void EnsureInitialized() { _inner.EnsureInitialized(); }
+            public IReadOnlyList<LimitOption> GetLimitOptions() { return _inner.GetLimitOptions(); }
+            public string GetCardHintText() { return _inner.GetCardHintText(); }
+            public string GetUnavailableReasonText() { return _inner.GetUnavailableReasonText(); }
+            public ProtectionTarget GetRecommendedDefaultTarget() { return _inner.GetRecommendedDefaultTarget(); }
+            public ProtectionTarget GetFullChargeTarget() { return _inner.GetFullChargeTarget(); }
+            public bool IsSupportedTarget(ProtectionTarget target) { return _inner.IsSupportedTarget(target); }
+
+            public ChargeSnapshot ReadSnapshot()
             {
                 lock (_sync)
                 {
@@ -902,64 +1426,28 @@ namespace TopUpGuard.Tests
 
                 try
                 {
-                    if (ReadEntered != null && ReleaseRead != null)
+                    var readEntered = ReadEntered;
+                    var releaseRead = ReleaseRead;
+                    if (readEntered != null && releaseRead != null)
                     {
-                        ReadEntered.Set();
-                        ReleaseRead.Wait(TimeSpan.FromSeconds(5));
+                        readEntered.Set();
+                        releaseRead.Wait(TimeSpan.FromSeconds(5));
                     }
-
-                    bool failRead;
-                    Action onFailure;
-                    lock (_sync)
-                    {
-                        failRead = FailReadsRemaining > 0;
-                        if (failRead) FailReadsRemaining--;
-                        onFailure = OnReadFailure;
-                    }
-                    if (failRead)
-                    {
-                        if (onFailure != null) onFailure();
-                        throw new BatteryControlException("simulated read failure");
-                    }
-
-                    lock (_sync)
-                    {
-                        var mode = CurrentMode;
-                        if (UnknownReadsRemaining > 0)
-                        {
-                            UnknownReadsRemaining--;
-                            mode = ChargeMode.Unknown;
-                        }
-                        return new BatterySnapshot
-                        {
-                            Mode = mode,
-                            IsAcOnline = IsAcOnline,
-                            Percent = Percent,
-                            SupportedModes = new List<ChargeMode> { ChargeMode.Normal, ChargeMode.Conservation, ChargeMode.RapidCharge }
-                        };
-                    }
+                    return _inner.ReadSnapshot();
                 }
                 finally
                 {
-                    lock (_sync)
-                    {
-                        _concurrentReads--;
-                    }
+                    lock (_sync) { _concurrentReads--; }
                 }
             }
 
-            public void SetModeVerified(ChargeMode mode, TimeSpan verifyTimeout)
+            public ApplyResult ApplyTarget(ProtectionTarget target, TimeSpan verifyTimeout)
             {
                 bool shouldBlock;
                 lock (_sync)
                 {
-                    _writes.Add(mode);
-                    if (_failWritesRemaining > 0)
-                    {
-                        _failWritesRemaining--;
-                        throw new BatteryControlException("simulated firmware reject");
-                    }
-                    shouldBlock = _blockNextWriteOnce || (BlockFirstWrite && _writes.Count == 1);
+                    _writeAttempts.Add(target.Clone());
+                    shouldBlock = _blockNextWriteOnce || (BlockFirstWrite && _writeAttempts.Count == 1);
                     if (_blockNextWriteOnce)
                     {
                         _blockNextWriteOnce = false;
@@ -974,11 +1462,7 @@ namespace TopUpGuard.Tests
                     ReleaseFirstWrite.Wait(TimeSpan.FromSeconds(5));
                 }
 
-                Thread.Sleep(30);
-                lock (_sync)
-                {
-                    CurrentMode = mode;
-                }
+                return _inner.ApplyTarget(target, verifyTimeout);
             }
         }
     }

@@ -170,7 +170,8 @@ namespace TopUpGuard.Tests
             var cases = new[]
             {
                 new { Mode = ChargeMode.Normal, RawMode = 0, ExpectedOption = "Normal" },
-                new { Mode = ChargeMode.Conservation, RawMode = 1, ExpectedOption = "Storage" }
+                new { Mode = ChargeMode.Conservation, RawMode = 1, ExpectedOption = "Storage" },
+                new { Mode = ChargeMode.RapidCharge, RawMode = 2, ExpectedOption = "Quick" }
             };
 
             foreach (var c in cases)
@@ -274,6 +275,60 @@ namespace TopUpGuard.Tests
             loaded.TemporarySession.RestoreTargetSnapshot.StopPercent = 60;
             Assert.Equal(85, loaded.DefaultProtection.StopPercent);
             Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(file), "*.corrupt-*.bak"));
+        }
+
+        [Fact]
+        public void Load_MalformedDefaultProtection_SanitizesOrClampsWithoutCorruptBackup()
+        {
+            var storeCases = new[]
+            {
+                new { Default = new ProtectionTarget { Kind = "bogus", OptionId = "X" }, Mode = ChargeMode.Conservation },
+                new { Default = new ProtectionTarget { Kind = "mode", OptionId = "" }, Mode = ChargeMode.Normal },
+                new { Default = new ProtectionTarget { Kind = "stop", StopPercent = null }, Mode = ChargeMode.RapidCharge },
+                new { Default = new ProtectionTarget { Kind = "range", StartPercent = null, StopPercent = 80 }, Mode = ChargeMode.Conservation },
+                new { Default = new ProtectionTarget { Kind = "range", StartPercent = 90, StopPercent = 80 }, Mode = ChargeMode.Normal },
+                new { Default = new ProtectionTarget { Kind = "range", StartPercent = 85, StopPercent = 85 }, Mode = ChargeMode.RapidCharge },
+                new { Default = new ProtectionTarget { Kind = null }, Mode = ChargeMode.Conservation }
+            };
+
+            foreach (var c in storeCases)
+            {
+                var file = NextFile();
+                var store = new StateStore(file);
+                store.Save(new PolicyState { HasUserPreference = true, DefaultMode = c.Mode, DefaultProtection = c.Default });
+
+                var loaded = store.Load();
+
+                Assert.NotNull(loaded.DefaultProtection);
+                Assert.True(loaded.DefaultProtection.Kind == "mode" || loaded.DefaultProtection.Kind == "range" || loaded.DefaultProtection.Kind == "stop");
+                Assert.Equal(c.Mode == ChargeMode.RapidCharge ? "Quick" : (c.Mode == ChargeMode.Normal ? "Normal" : "Storage"), loaded.DefaultProtection.OptionId);
+                Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(file), "*.corrupt-*.bak"));
+                Assert.True(File.Exists(file));
+            }
+
+            var clampFile = NextFile();
+            var clampStore = new StateStore(clampFile);
+            clampStore.Save(new PolicyState
+            {
+                DefaultMode = ChargeMode.Conservation,
+                DefaultProtection = new ProtectionTarget { Kind = "range", StartPercent = 10, StopPercent = 85 }
+            });
+            var clamped = clampStore.Load();
+            Assert.NotNull(clamped.DefaultProtection);
+            Assert.Equal("range", clamped.DefaultProtection.Kind);
+            Assert.Equal(20, clamped.DefaultProtection.StartPercent);
+            Assert.Equal(85, clamped.DefaultProtection.StopPercent);
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(clampFile), "*.corrupt-*.bak"));
+
+            var negativeClampStore = new StateStore(NextFile());
+            negativeClampStore.Save(new PolicyState
+            {
+                DefaultProtection = new ProtectionTarget { Kind = "range", StartPercent = -5, StopPercent = 180 }
+            });
+            var clamped2 = negativeClampStore.Load();
+            Assert.Equal("range", clamped2.DefaultProtection.Kind);
+            Assert.Equal(20, clamped2.DefaultProtection.StartPercent);
+            Assert.Equal(100, clamped2.DefaultProtection.StopPercent);
         }
 
         [Fact]

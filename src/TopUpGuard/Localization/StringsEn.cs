@@ -139,6 +139,8 @@ namespace TopUpGuard.Localization
             ["StatusPendingRebootApplied"] = "BIOS accepted the setting; it takes full effect after restart",
             ["StatusReadOnlyUnavailable"] = "Charge control is not available on this model; read-only status only",
             ["StatusSaveFailedFormat"] = "Failed to save settings: {0}",
+            ["StatusThemeUpdated"] = "Theme updated",
+            ["StatusLanguageUpdated"] = "Language updated",
             ["ErrorBiosPasswordProtected"] = "BIOS has an administrator password set. For security, this tool will not write or store passwords. Please change charge settings in BIOS or Dell Power Manager.",
             ["ErrorBiosReadOnly"] = "This BIOS charge setting is read-only and cannot be changed",
             ["ErrorPhysicalPresenceRequired"] = "This BIOS setting requires physical presence confirmation at boot; the tool will not write it",

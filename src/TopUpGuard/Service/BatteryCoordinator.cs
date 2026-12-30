@@ -1,10 +1,14 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Diagnostics;
+using TopUpGuard.Localization;
 using TopUpGuard.Policy;
 
 namespace TopUpGuard.Service
@@ -13,39 +17,66 @@ namespace TopUpGuard.Service
     {
         public static readonly TimeSpan AutoFailureCooldown = TimeSpan.FromMinutes(2);
 
-        private readonly IBatteryModeController _controller;
+        private readonly IChargeControlProvider _provider;
         private readonly StateStore _store;
         private readonly AppLogger _logger;
+        private readonly ILocalizer _localizer;
         private readonly Func<DateTimeOffset> _clock;
         private readonly TimeSpan _verifyTimeout;
+        private readonly Func<bool> _isAdminProcess;
         private readonly object _gate = new object();
 
         private PolicyState _state;
-        private BatterySnapshot _lastSnapshot = new BatterySnapshot();
+        private ChargeSnapshot _lastSnapshot = new ChargeSnapshot();
         private PolicyDecision _lastDecision = new PolicyDecision { Reason = "none" };
         private string _lastError;
-        private string _statusNotice = "就绪";
-        private ChargeMode? _lastExpectedMode;
+        private string _statusNotice;
+        private ProtectionTarget _lastExpectedTarget;
         private bool _initialized;
         private int _manualGeneration;
         private int _manualPending;
-        private ChargeMode? _lastAutoFailureTarget;
+        private ProtectionTarget _lastAutoFailureTarget;
         private DateTimeOffset? _lastAutoFailureUtc;
         private long _cooldownUntilTicks;
         private readonly object _localChainSync = new object();
         private Task _localChain = Task.FromResult(false);
 
-        public BatteryCoordinator(IBatteryModeController controller, StateStore store, AppLogger logger, Func<DateTimeOffset> clock = null, TimeSpan? verifyTimeout = null)
+        public BatteryCoordinator(
+            IChargeControlProvider provider,
+            StateStore store,
+            AppLogger logger,
+            ILocalizer localizer = null,
+            Func<DateTimeOffset> clock = null,
+            TimeSpan? verifyTimeout = null,
+            Func<bool> isAdminProcess = null)
         {
-            if (controller == null) throw new ArgumentNullException(nameof(controller));
+            if (provider == null) throw new ArgumentNullException(nameof(provider));
             if (store == null) throw new ArgumentNullException(nameof(store));
 
-            _controller = controller;
+            _provider = provider;
             _store = store;
             _logger = logger;
+            _localizer = localizer ?? new Localizer("zh-CN");
             _clock = clock ?? (() => DateTimeOffset.UtcNow);
             _verifyTimeout = verifyTimeout ?? TimeSpan.FromMilliseconds(1500);
+            _isAdminProcess = isAdminProcess ?? DefaultIsAdminProcess;
             _state = _store.Load();
+            _statusNotice = _localizer.T("StatusReady");
+        }
+
+        public IChargeControlProvider Provider
+        {
+            get { return _provider; }
+        }
+
+        public ILocalizer Localizer
+        {
+            get { return _localizer; }
+        }
+
+        public string StoreFilePath
+        {
+            get { return _store.FilePath; }
         }
 
         public PolicyState State
@@ -57,7 +88,7 @@ namespace TopUpGuard.Service
             }
         }
 
-        public BatterySnapshot LastSnapshot
+        public ChargeSnapshot LastSnapshot
         {
             get { return _lastSnapshot; }
         }
@@ -84,39 +115,35 @@ namespace TopUpGuard.Service
 
         public bool IsInCooldown
         {
-            get
-            {
-                var untilTicks = Interlocked.Read(ref _cooldownUntilTicks);
-                return untilTicks != 0L && _clock().UtcTicks < untilTicks;
-            }
+            get { return IsInCooldownWindowLocked(); }
         }
 
         public event EventHandler StateUpdated;
         public event Action<string, string> AutoRestored;
 
-        public Task<BatterySnapshot> InitializeAsync()
+        public Task<ChargeSnapshot> InitializeAsync()
         {
             return RunTickTaskAsync(useSingleFlight: false);
         }
 
-        public Task<BatterySnapshot> TickAsync()
+        public Task<ChargeSnapshot> TickAsync()
         {
             return RunTickTaskAsync(useSingleFlight: true);
         }
 
-        public Task<BatterySnapshot> RequestManualModeAsync(ChargeMode mode)
+        public Task<ChargeSnapshot> RequestApplyTargetAsync(ProtectionTarget target)
         {
-            if (!PolicyEngine.IsValidPersistentMode(mode))
+            if (target == null)
             {
-                throw new ArgumentOutOfRangeException(nameof(mode));
+                throw new ArgumentNullException(nameof(target));
             }
 
+            var requested = target.Clone();
             return RunManualAsync(
-                (snap, candidate) => PolicyEngine.OnManualMode(candidate, mode, snap, _clock()),
-                d => "已切换：" + ModeShort(mode));
+                (snap, candidate) => PolicyEngine.OnSetProtection(candidate, requested, snap, _provider, _clock()));
         }
 
-        public Task<BatterySnapshot> RequestStartTopUpAsync(TimeSpan duration, bool restoreOnFull, bool restoreOnUnplug)
+        public Task<ChargeSnapshot> RequestStartTopUpAsync(TimeSpan duration, bool restoreOnFull, bool restoreOnUnplug)
         {
             if (duration <= TimeSpan.Zero || duration > PolicyEngine.MaxTopUpDuration)
             {
@@ -124,15 +151,13 @@ namespace TopUpGuard.Service
             }
 
             return RunManualAsync(
-                (snap, candidate) => PolicyEngine.OnStartTopUp(candidate, duration, restoreOnFull, restoreOnUnplug, snap, _clock()),
-                d => d.Reason == "topup-already-active" ? "临时充满已在进行中（未重复开启）" : "开始临时充满（" + FormatDurationChinese(duration) + "）");
+                (snap, candidate) => PolicyEngine.OnStartTopUp(candidate, duration, restoreOnFull, restoreOnUnplug, snap, _provider, _clock()));
         }
 
-        public Task<BatterySnapshot> RequestCancelTopUpAsync()
+        public Task<ChargeSnapshot> RequestCancelTopUpAsync()
         {
             return RunManualAsync(
-                (snap, candidate) => PolicyEngine.OnCancelTopUp(candidate, snap, _clock()),
-                d => "已取消临时充满，回到" + ModeShort(State.DefaultMode));
+                (snap, candidate) => PolicyEngine.OnCancelTopUp(candidate, snap, _provider, _clock()));
         }
 
         public Task<bool> UpdateTopUpSettingsAsync(int durationMinutes, bool restoreOnFull, bool restoreOnUnplug)
@@ -154,16 +179,12 @@ namespace TopUpGuard.Service
                         return false;
                     }
 
-                    if (!TrySaveStateLocked(candidate))
-                    {
-                        ok = false;
-                    }
-                    else
+                    ok = TrySaveStateLocked(candidate);
+                    if (ok)
                     {
                         _state = candidate;
                         _lastError = null;
-                        _statusNotice = "已更新临时充满偏好";
-                        ok = true;
+                        _statusNotice = _localizer.T("StatusTopUpSettingsUpdated");
                     }
                 }
 
@@ -186,15 +207,12 @@ namespace TopUpGuard.Service
                 {
                     var candidate = PolicyEngine.CloneState(_state);
                     PolicyEngine.OnUpdateTheme(candidate, themeName, _clock());
-                    if (!TrySaveStateLocked(candidate))
-                    {
-                        ok = false;
-                    }
-                    else
+                    ok = TrySaveStateLocked(candidate);
+                    if (ok)
                     {
                         _state = candidate;
                         _lastError = null;
-                        ok = true;
+                        _statusNotice = _localizer.T("StatusThemeUpdated");
                     }
                 }
 
@@ -212,16 +230,41 @@ namespace TopUpGuard.Service
                 {
                     var candidate = PolicyEngine.CloneState(_state);
                     PolicyEngine.OnUpdateRespectExternalMode(candidate, enabled, _clock());
-                    if (!TrySaveStateLocked(candidate))
-                    {
-                        ok = false;
-                    }
-                    else
+                    ok = TrySaveStateLocked(candidate);
+                    if (ok)
                     {
                         _state = candidate;
                         _lastError = null;
-                        _statusNotice = enabled ? "已允许外部修改覆盖默认档位" : "已开启默认档位守护（外部改档将自动恢复）";
-                        ok = true;
+                        _statusNotice = _localizer.T(enabled ? "StatusRespectExternalEnabled" : "StatusRespectExternalDisabled");
+                    }
+                }
+
+                RaiseStateUpdated();
+                return ok;
+            });
+        }
+
+        public Task<bool> UpdateLanguageAsync(string pref)
+        {
+            if (pref != "auto" && pref != "zh-CN" && pref != "en-US")
+            {
+                throw new ArgumentException("Unsupported language preference.", nameof(pref));
+            }
+
+            return EnqueueLocalUpdate(() =>
+            {
+                bool ok;
+                lock (_gate)
+                {
+                    var candidate = PolicyEngine.CloneState(_state);
+                    PolicyEngine.OnUpdateLanguage(candidate, pref, _clock());
+                    ok = TrySaveStateLocked(candidate);
+                    if (ok)
+                    {
+                        _state = candidate;
+                        _localizer.ApplyPreference(pref);
+                        _lastError = null;
+                        _statusNotice = _localizer.T("StatusLanguageUpdated");
                     }
                 }
 
@@ -266,7 +309,7 @@ namespace TopUpGuard.Service
             }
         }
 
-        private Task<BatterySnapshot> RunTickTaskAsync(bool useSingleFlight)
+        private Task<ChargeSnapshot> RunTickTaskAsync(bool useSingleFlight)
         {
             return Task.Run(() =>
             {
@@ -319,7 +362,7 @@ namespace TopUpGuard.Service
             });
         }
 
-        private Task<BatterySnapshot> RunManualAsync(Func<BatterySnapshot, PolicyState, PolicyDecision> decisionFactory, Func<PolicyDecision, string> successNotice)
+        private Task<ChargeSnapshot> RunManualAsync(Func<ChargeSnapshot, PolicyState, PolicyDecision> decisionFactory)
         {
             var generation = Interlocked.Increment(ref _manualGeneration);
             Interlocked.Increment(ref _manualPending);
@@ -340,23 +383,10 @@ namespace TopUpGuard.Service
                         {
                             _lastError = null;
                             ClearCooldownLocked();
-                            var snap = _controller.ReadSnapshot();
+                            var snap = _provider.ReadSnapshot();
                             var candidate = PolicyEngine.CloneState(_state);
                             var decision = decisionFactory(snap, candidate);
-                            var committed = ApplyDecisionLocked(snap, decision, candidate, isAutomatic: false, hadActiveSession: _state.TemporarySession != null, autoRestoredNotice: out _, autoRestoredReason: out _);
-
-                            if (decision.Reason == "mode-unknown")
-                            {
-                                _statusNotice = "当前充电模式暂时未知，未写入";
-                            }
-                            else if (committed && string.IsNullOrEmpty(_lastError))
-                            {
-                                _statusNotice = successNotice(decision);
-                            }
-                            else if (!committed)
-                            {
-                                _statusNotice = "操作未生效：" + (_lastError ?? "固件未确认");
-                            }
+                            ApplyDecisionLocked(snap, decision, candidate, isAutomatic: false, hadActiveSession: _state.TemporarySession != null, autoRestoredNotice: out _, autoRestoredReason: out _);
                         }
                         catch (Exception ex)
                         {
@@ -381,11 +411,11 @@ namespace TopUpGuard.Service
 
             if (!_initialized)
             {
-                var snap = _controller.ReadSnapshot();
+                var snap = _provider.ReadSnapshot();
                 var hadSession = _state.TemporarySession != null;
                 var candidate = PolicyEngine.CloneState(_state);
-                var startupDecision = PolicyEngine.OnStartup(candidate, snap, _clock());
-                if (snap.Mode != ChargeMode.Unknown)
+                var startupDecision = PolicyEngine.OnStartup(candidate, snap, _provider, _clock());
+                if (!snap.BlockWritesForUnknownState)
                 {
                     _initialized = true;
                 }
@@ -393,54 +423,50 @@ namespace TopUpGuard.Service
                 return;
             }
 
-            var tickSnap = _controller.ReadSnapshot();
+            var tickSnap = _provider.ReadSnapshot();
             var hadSessionOnTick = _state.TemporarySession != null;
             var tickCandidate = PolicyEngine.CloneState(_state);
-            var tickDecision = PolicyEngine.OnTick(tickCandidate, tickSnap, _lastExpectedMode, _clock());
+            var tickDecision = PolicyEngine.OnTick(tickCandidate, tickSnap, _lastExpectedTarget, _provider, _clock());
             ApplyDecisionLocked(tickSnap, tickDecision, tickCandidate, isAutomatic: true, hadActiveSession: hadSessionOnTick, autoRestoredNotice: out autoRestoredNotice, autoRestoredReason: out autoRestoredReason);
         }
 
-        private bool ApplyDecisionLocked(BatterySnapshot snap, PolicyDecision decision, PolicyState candidateState, bool isAutomatic, bool hadActiveSession, out string autoRestoredNotice, out string autoRestoredReason)
+        private bool ApplyDecisionLocked(ChargeSnapshot snap, PolicyDecision decision, PolicyState candidateState, bool isAutomatic, bool hadActiveSession, out string autoRestoredNotice, out string autoRestoredReason)
         {
             autoRestoredNotice = null;
             autoRestoredReason = null;
 
             if (decision.Reason == "external-change")
             {
-                _logger.Info("external-change: mode=" + snap.Mode + ", adopting external mode");
+                _logger.Info("external-change: mode=" + TargetLogText(snap.CurrentTarget) + ", adopting external target");
                 ClearCooldownLocked();
                 _lastError = null;
-                _statusNotice = "已同步外部程序的模式修改";
-                CommitCandidateLocked(candidateState, decision, snap);
-                _lastExpectedMode = snap.Mode;
-                return true;
+                _statusNotice = _localizer.T("StatusExternalAdopted");
+                var committedExternal = CommitCandidateLocked(candidateState, decision, snap);
+                _lastExpectedTarget = snap.CurrentTarget != null ? snap.CurrentTarget.Clone() : candidateState.DefaultProtection?.Clone();
+                return committedExternal;
             }
 
-            if (decision.TargetMode.HasValue)
+            if (decision.Target != null)
             {
-                var target = decision.TargetMode.Value;
+                var target = decision.Target;
 
-                if (snap.Mode == ChargeMode.Unknown)
+                if (!_provider.IsControlAvailable || snap.BlockWritesForUnknownState)
                 {
-                    _lastError = "Current charge mode is Unknown; write blocked.";
-                    _logger.Error("Blocked hardware write because current charge mode is Unknown", null);
+                    _logger.Info("Blocked hardware write: controlAvailable=" + _provider.IsControlAvailable + ", blockUnknown=" + snap.BlockWritesForUnknownState);
                     _lastSnapshot = snap;
-                    _lastDecision = new PolicyDecision { TargetMode = null, Reason = "mode-unknown", StateChanged = false };
-                    if (isAutomatic)
-                    {
-                        _statusNotice = "操作未生效：当前充电模式暂时未知";
-                    }
+                    var blockedReason = !_provider.IsControlAvailable ? "read-only" : "mode-unknown";
+                    _lastDecision = new PolicyDecision { Target = null, Reason = blockedReason, StateChanged = false };
+                    _statusNotice = _localizer.T(!_provider.IsControlAvailable ? "StatusReadOnlyUnavailable" : "StatusModeUnknownNoWrite");
                     return false;
                 }
 
                 if (isAutomatic
-                    && _lastAutoFailureTarget == target
-                    && _lastAutoFailureUtc.HasValue
-                    && (_clock() - _lastAutoFailureUtc.Value) < AutoFailureCooldown)
+                    && IsInCooldownWindowLocked()
+                    && (_lastAutoFailureTarget == null || _lastAutoFailureTarget.Equals(target)))
                 {
                     _lastDecision = new PolicyDecision
                     {
-                        TargetMode = null,
+                        Target = null,
                         Reason = "cooldown-skip",
                         StateChanged = false
                     };
@@ -448,82 +474,278 @@ namespace TopUpGuard.Service
                     return false;
                 }
 
+                ApplyResult result;
                 try
                 {
-                    _controller.SetModeVerified(target, _verifyTimeout);
-                    _lastError = null;
-                    ClearCooldownLocked();
-                    _lastSnapshot = _controller.ReadSnapshot();
-                    _lastExpectedMode = target;
-                    _logger.Info("Applied " + target + " (" + decision.Reason + ")");
-                    CommitCandidateLocked(candidateState, decision, _lastSnapshot);
-
-                    if (isAutomatic && hadActiveSession && IsAutoRestoreReason(decision.Reason))
-                    {
-                        autoRestoredReason = decision.Reason;
-                        autoRestoredNotice = BuildAutoRestoreNotice(decision.Reason, candidateState.DefaultMode);
-                        _statusNotice = autoRestoredNotice;
-                    }
-                    else if (decision.Reason == "protect-default-restore")
-                    {
-                        _statusNotice = "已恢复" + ModeShort(candidateState.DefaultMode) + "（已纠正外部档位变更）";
-                    }
-                    return true;
+                    result = _provider.ApplyTarget(target, _verifyTimeout) ?? new ApplyResult();
                 }
                 catch (Exception ex)
                 {
-                    _lastError = Unwrap(ex).Message;
-                    _logger.Error("Failed to apply " + target + " (" + decision.Reason + ")", ex);
-                    if (isAutomatic)
+                    var failure = Unwrap(ex);
+                    _lastError = failure.Message;
+                    _logger.Error("Failed to apply target (" + decision.Reason + ")", failure);
+
+                    if (failure is RequiresElevationException)
                     {
-                        _lastAutoFailureTarget = target;
-                        _lastAutoFailureUtc = _clock();
-                        Interlocked.Exchange(ref _cooldownUntilTicks, _lastAutoFailureUtc.Value.Add(AutoFailureCooldown).UtcTicks);
+                        _statusNotice = _localizer.T(IsAdminProcessSafe() ? "ErrorAlreadyAdminWriteRejected" : "ErrorRequiresElevation");
+                        RecordCooldownLocked(null);
+                    }
+                    else
+                    {
+                        _statusNotice = _localizer.F("StatusOperationFailedFormat", _lastError);
+                        if (isAutomatic)
+                        {
+                            RecordCooldownLocked(target.Clone());
+                        }
                     }
 
-                    try
+                    var afterFail = TryReadSnapshotOrNull();
+                    if (afterFail != null)
                     {
-                        _lastSnapshot = _controller.ReadSnapshot();
+                        _lastSnapshot = afterFail;
                     }
-                    catch
+                    if (_lastSnapshot != null && _lastSnapshot.CurrentTarget != null)
                     {
+                        _lastExpectedTarget = _lastSnapshot.CurrentTarget.Clone();
                     }
-                    if (_lastSnapshot.Mode != ChargeMode.Unknown)
-                    {
-                        _lastExpectedMode = _lastSnapshot.Mode;
-                    }
+
                     _lastDecision = new PolicyDecision
                     {
-                        TargetMode = null,
+                        Target = null,
                         Reason = decision.Reason,
                         StateChanged = false
                     };
-                    if (isAutomatic)
-                    {
-                        _statusNotice = "操作未生效：" + _lastError;
-                    }
                     return false;
                 }
+
+                _lastError = null;
+                ClearCooldownLocked();
+                var afterSnap = TryReadSnapshotOrNull();
+                ChargeSnapshot effectiveSnap;
+                if (afterSnap != null)
+                {
+                    effectiveSnap = afterSnap;
+                }
+                else
+                {
+                    effectiveSnap = CloneSnapshot(snap);
+                    effectiveSnap.CurrentTarget = target.Clone();
+                }
+
+                if (result.Status == ApplyStatus.PendingReboot)
+                {
+                    effectiveSnap.CurrentTarget = target.Clone();
+                    effectiveSnap.IsPendingReboot = true;
+                }
+                else if (afterSnap == null)
+                {
+                    effectiveSnap.CurrentTarget = target.Clone();
+                }
+
+                _lastExpectedTarget = target.Clone();
+                _logger.Info("Applied " + TargetLogText(target) + " (" + decision.Reason + ", status=" + result.Status + ")");
+
+                if (!CommitCandidateLocked(candidateState, decision, effectiveSnap))
+                {
+                    return false;
+                }
+
+                if (result.Status == ApplyStatus.PendingReboot)
+                {
+                    _statusNotice = _localizer.T("StatusPendingRebootApplied");
+                    return true;
+                }
+
+                if (isAutomatic && hadActiveSession && IsAutoRestoreReason(decision.Reason))
+                {
+                    autoRestoredReason = decision.Reason;
+                    autoRestoredNotice = BuildLocalizedAutoRestoreNotice(decision.Reason, candidateState.DefaultProtection);
+                    _statusNotice = autoRestoredNotice;
+                }
+                else if (decision.Reason == "protect-default-restore")
+                {
+                    _statusNotice = _localizer.T("StatusProtectDefaultRestored");
+                }
+                else if (decision.Reason == "manual")
+                {
+                    _statusNotice = _localizer.F("StatusAppliedWithDesc", DescribeTarget(target));
+                }
+                else if (decision.Reason == "manual-already")
+                {
+                    _statusNotice = _localizer.T("StatusAppliedTarget");
+                }
+                else if (decision.Reason == "topup-start")
+                {
+                    var duration = candidateState.TemporarySession != null
+                        ? candidateState.TemporarySession.DeadlineUtc - candidateState.TemporarySession.StartedUtc
+                        : PolicyEngine.DefaultTopUpDuration;
+                    _statusNotice = _localizer.F("StatusTopUpStartedFormat", FormatDurationText(duration));
+                }
+                else if (decision.Reason == "topup-resume")
+                {
+                    _statusNotice = _localizer.T("ReasonTopUpResume");
+                }
+                else
+                {
+                    _statusNotice = _localizer.F("StatusAppliedWithDesc", DescribeTarget(target));
+                }
+
+                if (result.IsReadbackCacheOnly)
+                {
+                    _statusNotice += _localizer.T("CacheReadbackSuffix");
+                }
+
+                return true;
             }
 
-            CommitCandidateLocked(candidateState, decision, snap);
-            if (_lastExpectedMode == null && snap.Mode != ChargeMode.Unknown)
+            if (!CommitCandidateLocked(candidateState, decision, snap))
             {
-                _lastExpectedMode = snap.Mode;
+                return false;
+            }
+
+            if (snap.CurrentTarget != null)
+            {
+                _lastExpectedTarget = snap.CurrentTarget.Clone();
+            }
+            else if (_lastExpectedTarget == null && candidateState.DefaultProtection != null)
+            {
+                _lastExpectedTarget = candidateState.DefaultProtection.Clone();
             }
 
             if (isAutomatic && hadActiveSession && IsAutoRestoreReason(decision.Reason))
             {
                 autoRestoredReason = decision.Reason;
-                autoRestoredNotice = BuildAutoRestoreNotice(decision.Reason, candidateState.DefaultMode);
+                autoRestoredNotice = BuildLocalizedAutoRestoreNotice(decision.Reason, candidateState.DefaultProtection);
                 _statusNotice = autoRestoredNotice;
             }
             else if (decision.Reason == "adopt-current")
             {
-                _statusNotice = "已采用当前充电模式";
+                _statusNotice = _localizer.T("AdoptCurrent");
+            }
+            else if (decision.Reason == "manual-already")
+            {
+                _statusNotice = _localizer.T("StatusAppliedTarget");
+            }
+            else if (decision.Reason == "topup-start-already" || decision.Reason == "topup-already-active")
+            {
+                _statusNotice = _localizer.T("StatusTopUpAlreadyActive");
+            }
+            else if (decision.Reason == "topup-cancel")
+            {
+                _statusNotice = _localizer.F("StatusTopUpCancelledFormat", DescribeTarget(candidateState.DefaultProtection));
+            }
+            else if (decision.Reason == "topup-unsupported")
+            {
+                _statusNotice = _localizer.T("TopUpUnsupportedHint");
+            }
+            else if (decision.Reason == "mode-unknown")
+            {
+                _statusNotice = _localizer.T("StatusModeUnknownNoWrite");
+            }
+            else if (decision.Reason == "read-only")
+            {
+                _statusNotice = _localizer.T("StatusReadOnlyUnavailable");
             }
 
             return true;
+        }
+
+        private static bool IsAutoRestoreReason(string reason)
+        {
+            return reason == "topup-full" || reason == "topup-unplug" || reason == "topup-timeout" || reason == "startup-topup-expired" || reason == "topup-restore-unsupported";
+        }
+
+        private string BuildLocalizedAutoRestoreNotice(string reason, ProtectionTarget defaultProtection)
+        {
+            string key;
+            switch (reason)
+            {
+                case "topup-full": key = "AutoRestoreFull"; break;
+                case "topup-unplug": key = "AutoRestoreUnplug"; break;
+                default: key = "AutoRestoreTimeout"; break;
+            }
+            return _localizer.F(key, DescribeTarget(defaultProtection));
+        }
+
+        private string DescribeTarget(ProtectionTarget target)
+        {
+            if (target == null)
+            {
+                return string.Empty;
+            }
+
+            IReadOnlyList<LimitOption> options = null;
+            try
+            {
+                options = _provider.GetLimitOptions();
+            }
+            catch
+            {
+            }
+
+            if (options != null)
+            {
+                foreach (var option in options)
+                {
+                    if (option != null && option.Target != null && option.Target.Equals(target))
+                    {
+                        if (!string.IsNullOrEmpty(option.Title)) return option.Title;
+                        if (!string.IsNullOrEmpty(option.Id)) return option.Id;
+                    }
+                }
+            }
+
+            if (target.Kind == "mode")
+            {
+                if (string.Equals(target.OptionId, "Storage", StringComparison.OrdinalIgnoreCase))
+                {
+                    return _localizer.T("ModeStorageTitle");
+                }
+                if (string.Equals(target.OptionId, "Normal", StringComparison.OrdinalIgnoreCase))
+                {
+                    return _localizer.T("ModeNormalTitle");
+                }
+                if (string.Equals(target.OptionId, "Quick", StringComparison.OrdinalIgnoreCase))
+                {
+                    return _localizer.T("ModeQuickTitle");
+                }
+                return target.OptionId ?? string.Empty;
+            }
+
+            if (target.Kind == "stop" && target.StopPercent.HasValue)
+            {
+                return target.StopPercent.Value.ToString(CultureInfo.InvariantCulture) + "%";
+            }
+
+            if (target.Kind == "range" && target.StartPercent.HasValue && target.StopPercent.HasValue)
+            {
+                return target.StartPercent.Value.ToString(CultureInfo.InvariantCulture) + "–" + target.StopPercent.Value.ToString(CultureInfo.InvariantCulture) + "%";
+            }
+
+            return target.OptionId ?? target.Kind ?? string.Empty;
+        }
+
+        private string FormatDurationText(TimeSpan duration)
+        {
+            var totalMinutes = (int)Math.Round(duration.TotalMinutes);
+            if (totalMinutes >= 60 && totalMinutes % 60 == 0)
+            {
+                return _localizer.F("TopUpHoursFormat", totalMinutes / 60);
+            }
+            return _localizer.F("TopUpMinutesFormat", totalMinutes);
+        }
+
+        private bool IsInCooldownWindowLocked()
+        {
+            var untilTicks = Interlocked.Read(ref _cooldownUntilTicks);
+            return untilTicks != 0L && _clock().UtcTicks < untilTicks;
+        }
+
+        private void RecordCooldownLocked(ProtectionTarget failureTarget)
+        {
+            _lastAutoFailureTarget = failureTarget;
+            _lastAutoFailureUtc = _clock();
+            Interlocked.Exchange(ref _cooldownUntilTicks, _lastAutoFailureUtc.Value.Add(AutoFailureCooldown).UtcTicks);
         }
 
         private void ClearCooldownLocked()
@@ -533,74 +755,39 @@ namespace TopUpGuard.Service
             Interlocked.Exchange(ref _cooldownUntilTicks, 0L);
         }
 
-        private static bool IsAutoRestoreReason(string reason)
+        private bool CommitCandidateLocked(PolicyState candidateState, PolicyDecision decision, ChargeSnapshot snapshot)
         {
-            return reason == "topup-full" || reason == "topup-unplug" || reason == "topup-timeout" || reason == "startup-topup-expired";
-        }
-
-        private static string BuildAutoRestoreNotice(string reason, ChargeMode defaultMode)
-        {
-            var target = ModeShort(defaultMode);
-            switch (reason)
-            {
-                case "topup-full": return "已自动恢复" + target + "：电量已达 ≥99%";
-                case "topup-unplug": return "已自动恢复" + target + "：检测到拔掉电源";
-                default: return "已自动恢复" + target + "：到达恢复时限";
-            }
-        }
-
-        private static string FormatDurationChinese(TimeSpan duration)
-        {
-            if (duration.TotalMinutes < 120 || Math.Abs(duration.TotalHours - Math.Round(duration.TotalHours)) < 0.001)
-            {
-                var minutes = (int)Math.Round(duration.TotalMinutes);
-                if (minutes % 60 == 0)
-                {
-                    return (minutes / 60).ToString(CultureInfo.InvariantCulture) + " 小时";
-                }
-            }
-            return ((int)Math.Round(duration.TotalMinutes)).ToString(CultureInfo.InvariantCulture) + " 分钟";
-        }
-
-        private static string ModeShort(ChargeMode mode)
-        {
-            switch (mode)
-            {
-                case ChargeMode.Conservation: return "日常养护";
-                case ChargeMode.Normal: return "满充模式";
-                case ChargeMode.RapidCharge: return "智能快充";
-                default: return "默认模式";
-            }
-        }
-
-        private void CommitCandidateLocked(PolicyState candidateState, PolicyDecision decision, BatterySnapshot snapshot)
-        {
-            _state = candidateState;
             _lastSnapshot = snapshot;
             _lastDecision = decision;
             if (decision.StateChanged)
             {
-                SaveStateSafeLocked();
+                if (!TrySaveStateLocked(candidateState))
+                {
+                    return false;
+                }
             }
+
+            _state = candidateState;
+            return true;
         }
 
         private void HandleFailureLocked(Exception ex)
         {
             _lastError = Unwrap(ex).Message;
-            _statusNotice = "操作未生效：" + _lastError;
+            _statusNotice = _localizer.F("StatusOperationFailedFormat", _lastError);
             _logger.Error("Coordinator operation failed", ex);
-            try
+            _lastDecision = new PolicyDecision
             {
-                _lastSnapshot = _controller.ReadSnapshot();
-            }
-            catch
-            {
-            }
-        }
+                Target = null,
+                Reason = _lastDecision != null && _lastDecision.Reason != null ? _lastDecision.Reason : "error",
+                StateChanged = false
+            };
 
-        private bool SaveStateSafeLocked()
-        {
-            return TrySaveStateLocked(_state);
+            var snap = TryReadSnapshotOrNull();
+            if (snap != null)
+            {
+                _lastSnapshot = snap;
+            }
         }
 
         private bool TrySaveStateLocked(PolicyState stateToSave)
@@ -614,10 +801,79 @@ namespace TopUpGuard.Service
             catch (Exception ex)
             {
                 _lastError = ex.Message;
-                _statusNotice = "保存配置失败：" + ex.Message;
+                _statusNotice = _localizer.F("StatusSaveFailedFormat", ex.Message);
                 _logger.Error("Failed to save state.json", ex);
                 return false;
             }
+        }
+
+        private ChargeSnapshot TryReadSnapshotOrNull()
+        {
+            try
+            {
+                return _provider.ReadSnapshot();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private bool IsAdminProcessSafe()
+        {
+            try
+            {
+                return _isAdminProcess();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool DefaultIsAdminProcess()
+        {
+            try
+            {
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    if (identity == null) return false;
+                    var principal = new WindowsPrincipal(identity);
+                    return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string TargetLogText(ProtectionTarget target)
+        {
+            if (target == null) return "null";
+            return target.Kind + ":" + (target.OptionId ?? target.StopPercent.ToString());
+        }
+
+        private static ChargeSnapshot CloneSnapshot(ChargeSnapshot source)
+        {
+            if (source == null) return new ChargeSnapshot();
+            return new ChargeSnapshot
+            {
+                CurrentTarget = source.CurrentTarget?.Clone(),
+                ReadbackReliability = source.ReadbackReliability,
+                BlockWritesForUnknownState = source.BlockWritesForUnknownState,
+                IsPendingReboot = source.IsPendingReboot,
+                ActiveOptionId = source.ActiveOptionId,
+                Percent = source.Percent,
+                IsAcOnline = source.IsAcOnline,
+                IsChargingNow = source.IsChargingNow,
+                CycleCount = source.CycleCount,
+                TemperatureC = source.TemperatureC,
+                VoltageMv = source.VoltageMv,
+                DesignCapacityMWh = source.DesignCapacityMWh,
+                FullChargeCapacityMWh = source.FullChargeCapacityMWh,
+                PowerWatts = source.PowerWatts
+            };
         }
 
         private void RaiseStateUpdated()

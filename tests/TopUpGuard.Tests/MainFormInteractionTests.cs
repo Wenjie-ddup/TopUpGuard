@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Diagnostics;
 using TopUpGuard.Policy;
 using TopUpGuard.Service;
@@ -244,10 +245,11 @@ namespace TopUpGuard.Tests
             if (!condition()) throw new TimeoutException("Condition timeout");
         }
 
-        private sealed class FakeBridge : IBatteryModeController
+        private sealed class FakeBridge : IChargeControlProvider
         {
             private readonly object _sync = new object();
-            private readonly List<ChargeMode> _writes = new List<ChargeMode>();
+            private readonly List<ProtectionTarget> _targetsWritten = new List<ProtectionTarget>();
+            private ChargeMode _currentMode = ChargeMode.Conservation;
             private bool _blockNextWriteOnce;
             private int _writeInFlight;
 
@@ -257,7 +259,23 @@ namespace TopUpGuard.Tests
                 ReleaseFirstWrite = new ManualResetEventSlim(false);
             }
 
-            public ChargeMode CurrentMode { get; set; } = ChargeMode.Conservation;
+            public string VendorKey { get { return "fake-bridge"; } }
+            public SupportLevel SupportLevel { get { return SupportLevel.Verified; } }
+            public LimitControlStyle ControlStyle { get { return LimitControlStyle.VendorModes; } }
+            public bool IsControlAvailable { get { return true; } }
+
+            public ChargeMode CurrentMode
+            {
+                get { lock (_sync) { return _currentMode; } }
+                set { lock (_sync) { _currentMode = value; } }
+            }
+
+            public ProtectionTarget CurrentTarget
+            {
+                get { lock (_sync) { return ToTarget(_currentMode); } }
+                set { lock (_sync) { _currentMode = ToMode(value); } }
+            }
+
             public ManualResetEventSlim WriteStarted { get; private set; }
             public ManualResetEventSlim ReleaseFirstWrite { get; private set; }
             public bool WriteInFlight { get { lock (_sync) { return _writeInFlight > 0; } } }
@@ -269,30 +287,79 @@ namespace TopUpGuard.Tests
 
             public List<ChargeMode> GetWriteCalls()
             {
-                lock (_sync) { return new List<ChargeMode>(_writes); }
+                lock (_sync)
+                {
+                    var modes = new List<ChargeMode>();
+                    foreach (var t in _targetsWritten) modes.Add(ToMode(t));
+                    return modes;
+                }
             }
 
-            public BatterySnapshot ReadSnapshot()
+            public bool TryProbe(out string reasonUnavailable)
+            {
+                reasonUnavailable = null;
+                return true;
+            }
+
+            public void EnsureInitialized()
+            {
+            }
+
+            public IReadOnlyList<LimitOption> GetLimitOptions()
+            {
+                return new[]
+                {
+                    new LimitOption { RegionId = "mode-conservation", Id = "Storage", Title = "日常养护", Target = ToTarget(ChargeMode.Conservation) },
+                    new LimitOption { RegionId = "mode-normal", Id = "Normal", Title = "满充模式", Target = ToTarget(ChargeMode.Normal) },
+                    new LimitOption { RegionId = "mode-rapid", Id = "Quick", Title = "智能快充", Target = ToTarget(ChargeMode.RapidCharge) }
+                };
+            }
+
+            public string GetCardHintText() { return string.Empty; }
+            public string GetUnavailableReasonText() { return string.Empty; }
+
+            public ProtectionTarget GetRecommendedDefaultTarget()
+            {
+                return ToTarget(ChargeMode.Conservation);
+            }
+
+            public ProtectionTarget GetFullChargeTarget()
+            {
+                return ToTarget(ChargeMode.Normal);
+            }
+
+            public bool IsSupportedTarget(ProtectionTarget target)
+            {
+                return target != null && target.Kind == "mode"
+                    && (string.Equals(target.OptionId, "Storage", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(target.OptionId, "Normal", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(target.OptionId, "Quick", StringComparison.OrdinalIgnoreCase));
+            }
+
+            public ChargeSnapshot ReadSnapshot()
             {
                 lock (_sync)
                 {
-                    return new BatterySnapshot
+                    return new ChargeSnapshot
                     {
-                        Mode = CurrentMode,
+                        CurrentTarget = ToTarget(_currentMode),
+                        ActiveOptionId = _currentMode.ToString(),
+                        BlockWritesForUnknownState = _currentMode == ChargeMode.Unknown,
                         IsAcOnline = true,
-                        Percent = 80,
-                        SupportedModes = new List<ChargeMode> { ChargeMode.Normal, ChargeMode.Conservation, ChargeMode.RapidCharge }
+                        IsChargingNow = false,
+                        Percent = 80
                     };
                 }
             }
 
-            public void SetModeVerified(ChargeMode mode, TimeSpan verifyTimeout)
+            public ApplyResult ApplyTarget(ProtectionTarget target, TimeSpan verifyTimeout)
             {
                 bool shouldBlock;
+                var mode = ToMode(target);
                 lock (_sync)
                 {
                     _writeInFlight++;
-                    _writes.Add(mode);
+                    _targetsWritten.Add(target != null ? target.Clone() : null);
                     shouldBlock = _blockNextWriteOnce;
                     if (_blockNextWriteOnce)
                     {
@@ -312,8 +379,9 @@ namespace TopUpGuard.Tests
                     Thread.Sleep(20);
                     lock (_sync)
                     {
-                        CurrentMode = mode;
+                        _currentMode = mode;
                     }
+                    return new ApplyResult { Status = ApplyStatus.Applied };
                 }
                 finally
                 {
@@ -322,6 +390,26 @@ namespace TopUpGuard.Tests
                         _writeInFlight--;
                     }
                 }
+            }
+
+            private static ProtectionTarget ToTarget(ChargeMode mode)
+            {
+                switch (mode)
+                {
+                    case ChargeMode.Conservation: return new ProtectionTarget { Kind = "mode", OptionId = "Storage" };
+                    case ChargeMode.Normal: return new ProtectionTarget { Kind = "mode", OptionId = "Normal" };
+                    case ChargeMode.RapidCharge: return new ProtectionTarget { Kind = "mode", OptionId = "Quick" };
+                    default: return null;
+                }
+            }
+
+            private static ChargeMode ToMode(ProtectionTarget target)
+            {
+                if (target == null) return ChargeMode.Unknown;
+                if (string.Equals(target.OptionId, "Storage", StringComparison.OrdinalIgnoreCase)) return ChargeMode.Conservation;
+                if (string.Equals(target.OptionId, "Quick", StringComparison.OrdinalIgnoreCase)) return ChargeMode.RapidCharge;
+                if (string.Equals(target.OptionId, "Normal", StringComparison.OrdinalIgnoreCase)) return ChargeMode.Normal;
+                return ChargeMode.Unknown;
             }
         }
     }

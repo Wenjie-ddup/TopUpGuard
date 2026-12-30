@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Globalization;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Policy;
 
 namespace TopUpGuard.UI
@@ -25,7 +26,7 @@ namespace TopUpGuard.UI
 
     public sealed class DashboardInputs
     {
-        public BatterySnapshot Snapshot { get; set; }
+        public ChargeSnapshot Snapshot { get; set; }
         public PolicyState State { get; set; }
         public string LastError { get; set; }
         public string StatusNotice { get; set; }
@@ -173,17 +174,18 @@ namespace TopUpGuard.UI
         public static DashboardViewModel Build(DashboardInputs input)
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
-            var snap = input.Snapshot ?? new BatterySnapshot();
+            var snap = input.Snapshot ?? new ChargeSnapshot();
             var state = input.State ?? new PolicyState();
             var session = state.TemporarySession;
             var active = session != null;
+            var currentMode = UiText.LegacyModeOf(snap);
 
             var vm = new DashboardViewModel
             {
                 PercentText = snap.Percent.HasValue ? snap.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--",
-                Accent = ResolveAccent(snap.Mode, active),
-                BadgeText = ResolveBadge(snap.Mode, active),
-                ModeTitleText = active ? "临时充到 100%" : UiText.ModeDisplayName(snap.Mode),
+                Accent = ResolveAccent(currentMode, active),
+                BadgeText = ResolveBadge(currentMode, active),
+                ModeTitleText = active ? "临时充到 100%" : UiText.ModeDisplayName(currentMode),
                 PowerStatusText = BuildPowerStatus(snap),
                 HealthLabel = "健康度",
                 HealthValue = BuildHealth(snap),
@@ -193,9 +195,9 @@ namespace TopUpGuard.UI
                 TempValue = snap.TemperatureC.HasValue ? snap.TemperatureC.Value.ToString(CultureInfo.InvariantCulture) + "°C" : "--",
                 VoltageLabel = "电压",
                 VoltageValue = BuildVoltage(snap),
-                SelectedSegment = active ? SegmentOption.None : ResolveSegment(snap.Mode),
-                ModeSelectionEnabled = snap.Mode != ChargeMode.Unknown,
-                ModeHintText = BuildModeHint(state, active, snap.Mode),
+                SelectedSegment = active ? SegmentOption.None : ResolveSegment(currentMode),
+                ModeSelectionEnabled = currentMode != ChargeMode.Unknown,
+                ModeHintText = BuildModeHint(state, active, currentMode),
                 TopUpSettingsEnabled = !active && !input.IsManualBusy,
                 DurationMinutes = SanitizeDuration(state.TopUpDurationMinutes),
                 RestoreOnFullChecked = active ? session.RestoreOnFull : state.DefaultRestoreOnFull,
@@ -205,7 +207,7 @@ namespace TopUpGuard.UI
                     : "恢复目标：" + UiText.ModeDisplayName(state.DefaultMode),
                 CountdownSubText = active ? "满足条件自动恢复" : "拔电 / 到点 / 充满即恢复",
                 CtaText = input.IsManualBusy ? "正在写入固件…" : (active ? "取消临时充满并恢复" : "一键充满到 100%"),
-                CtaEnabled = !input.IsManualBusy && snap.Mode != ChargeMode.Unknown,
+                CtaEnabled = !input.IsManualBusy && currentMode != ChargeMode.Unknown,
                 CtaIsCancelStyle = active,
                 StartupChecked = input.StartupEnabled,
                 FooterActionsEnabled = !input.ExportBusy,
@@ -272,14 +274,14 @@ namespace TopUpGuard.UI
             }
         }
 
-        private static string BuildPowerStatus(BatterySnapshot snap)
+        private static string BuildPowerStatus(ChargeSnapshot snap)
         {
             string text;
-            if (!snap.IsAcOnline || snap.ChargeState == BatteryChargeStatusState.Discharging)
+            if (snap.IsAcOnline != true)
             {
                 text = "电池供电中";
             }
-            else if (snap.ChargeState == BatteryChargeStatusState.Charging)
+            else if (snap.IsChargingNow == true)
             {
                 text = "电源已接通 · 充电中";
             }
@@ -295,7 +297,7 @@ namespace TopUpGuard.UI
             return text;
         }
 
-        private static string BuildHealth(BatterySnapshot snap)
+        private static string BuildHealth(ChargeSnapshot snap)
         {
             if (snap.DesignCapacityMWh.HasValue && snap.DesignCapacityMWh.Value > 0 && snap.FullChargeCapacityMWh.HasValue)
             {
@@ -305,7 +307,7 @@ namespace TopUpGuard.UI
             return "--";
         }
 
-        private static string BuildVoltage(BatterySnapshot snap)
+        private static string BuildVoltage(ChargeSnapshot snap)
         {
             if (!snap.VoltageMv.HasValue) return "--";
             var volts = Math.Round(snap.VoltageMv.Value / 1000d, 1, MidpointRounding.AwayFromZero);

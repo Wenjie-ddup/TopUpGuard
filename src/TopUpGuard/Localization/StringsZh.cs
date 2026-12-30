@@ -139,6 +139,8 @@ namespace TopUpGuard.Localization
             ["StatusPendingRebootApplied"] = "BIOS 已接受设置，将在下次重启后完全生效",
             ["StatusReadOnlyUnavailable"] = "当前机型暂未适配充电控制，仅提供只读状态",
             ["StatusSaveFailedFormat"] = "保存配置失败：{0}",
+            ["StatusThemeUpdated"] = "主题已更新",
+            ["StatusLanguageUpdated"] = "语言已切换",
             ["ErrorBiosPasswordProtected"] = "BIOS 已设置管理员密码，为保护安全本工具不代写也不保存密码，请在 BIOS 或 Dell Power Manager 中修改",
             ["ErrorBiosReadOnly"] = "该 BIOS 充电设置为只读，无法修改",
             ["ErrorPhysicalPresenceRequired"] = "该 BIOS 设置需要开机物理按键确认，工具不代写",

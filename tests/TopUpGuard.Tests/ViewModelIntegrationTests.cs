@@ -1,9 +1,12 @@
 ﻿using System;
 using System.Threading.Tasks;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Diagnostics;
+using TopUpGuard.Localization;
 using TopUpGuard.Policy;
 using TopUpGuard.Service;
+using TopUpGuard.Tests.Fakes;
 using TopUpGuard.UI;
 using System.IO;
 using Xunit;
@@ -19,8 +22,19 @@ namespace TopUpGuard.Tests
             Directory.CreateDirectory(dir);
             try
             {
-                var fake = new BatteryCoordinatorTests.FakeBatteryController { CurrentMode = ChargeMode.Conservation };
-                var c = new BatteryCoordinator(fake, new StateStore(Path.Combine(dir, "state.json")), new AppLogger(Path.Combine(dir, "logs")));
+                var fake = new FakeProvider
+                {
+                    RecommendedTarget = new ProtectionTarget { Kind = "mode", OptionId = "Storage" },
+                    FullTarget = new ProtectionTarget { Kind = "mode", OptionId = "Normal" },
+                    Snapshot = new ChargeSnapshot
+                    {
+                        CurrentTarget = new ProtectionTarget { Kind = "mode", OptionId = "Storage" },
+                        IsAcOnline = true,
+                        Percent = 50
+                    },
+                    SupportedPredicate = t => t != null && t.Kind == "mode"
+                };
+                var c = new BatteryCoordinator(fake, new StateStore(Path.Combine(dir, "state.json")), new AppLogger(Path.Combine(dir, "logs")), localizer: new Localizer("zh-CN"));
                 await c.InitializeAsync();
 
                 c.ReportLocalNotice("开机自启设置失败：模拟错误");

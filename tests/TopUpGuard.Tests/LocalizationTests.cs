@@ -131,6 +131,25 @@ namespace TopUpGuard.Tests
             Assert.Equal("en-US", en.Language);
         }
 
+        [Fact]
+        public void GetDictionary_ReturnsReadOnlyViewForBothLanguages()
+        {
+            foreach (var lang in new[] { "zh-CN", "en-US" })
+            {
+                var dict = Localizer.GetDictionary(lang);
+                var mutableView = Assert.IsAssignableFrom<IDictionary<string, string>>(dict);
+                Assert.True(mutableView.IsReadOnly);
+                var originalTitle = dict["AppTitle"];
+
+                Assert.Throws<NotSupportedException>(() => mutableView.Add("__readonly_probe__", "x"));
+                Assert.Throws<NotSupportedException>(() => mutableView["AppTitle"] = "mutated-title");
+                Assert.Throws<NotSupportedException>(() => mutableView.Remove("AppTitle"));
+
+                Assert.False(dict.ContainsKey("__readonly_probe__"));
+                Assert.Equal(originalTitle, dict["AppTitle"]);
+            }
+        }
+
         private static HashSet<string> ExtractPlaceholders(string value)
         {
             return new HashSet<string>(

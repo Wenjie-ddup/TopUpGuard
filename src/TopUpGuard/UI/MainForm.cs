@@ -9,6 +9,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Policy;
 using TopUpGuard.Service;
 
@@ -63,7 +64,7 @@ namespace TopUpGuard.UI
         private bool _hasShownOnce;
         private readonly int _uiThreadId;
 
-        private BatterySnapshot _cacheSnapshot;
+        private ChargeSnapshot _cacheSnapshot;
         private PolicyState _cacheState;
         private string _cacheError;
         private string _cacheNotice;
@@ -550,9 +551,9 @@ namespace TopUpGuard.UI
         {
             if (_disposed || IsDisposed) return;
 
-            var snap = _coordinator.LastSnapshot ?? new BatterySnapshot();
+            var snap = _coordinator.LastSnapshot ?? new ChargeSnapshot();
             var state = _coordinator.State ?? new PolicyState();
-            var showRapid = snap.SupportedModes == null || snap.SupportedModes.Count == 0 || snap.SupportedModes.Contains(ChargeMode.RapidCharge);
+            var showRapid = true;
             _regions = DashboardLayout.GetRegions(showRapid);
 
             var effectiveThemeName = (_localPrefInFlight > 0 && !string.IsNullOrEmpty(_desiredThemeName)) ? _desiredThemeName : state.ThemeName;
@@ -587,7 +588,7 @@ namespace TopUpGuard.UI
 
         private DashboardViewModel BuildViewModel(DateTimeOffset now)
         {
-            var snap = _cacheSnapshot ?? new BatterySnapshot();
+            var snap = _cacheSnapshot ?? new ChargeSnapshot();
             var state = _cacheState ?? new PolicyState();
             var busy = _cacheBusy || _topUpClickPending || _coordinator.IsManualBusy;
             var vm = DashboardViewModelBuilder.Build(new DashboardInputs
@@ -898,8 +899,18 @@ namespace TopUpGuard.UI
 
         private async Task SafeManualModeAsync(ChargeMode mode)
         {
-            try { await _coordinator.RequestManualModeAsync(mode); }
+            try { await _coordinator.RequestApplyTargetAsync(ToLenovoModeTarget(mode)); }
             catch (Exception ex) { _coordinator.ReportLocalNotice("切换失败：" + ex.Message, true); }
+        }
+
+        private static ProtectionTarget ToLenovoModeTarget(ChargeMode mode)
+        {
+            switch (mode)
+            {
+                case ChargeMode.Conservation: return new ProtectionTarget { Kind = "mode", OptionId = "Storage" };
+                case ChargeMode.RapidCharge: return new ProtectionTarget { Kind = "mode", OptionId = "Quick" };
+                default: return new ProtectionTarget { Kind = "mode", OptionId = "Normal" };
+            }
         }
 
         private async Task SafeTopUpSettingsAsync(int minutes, bool rf, bool ru)

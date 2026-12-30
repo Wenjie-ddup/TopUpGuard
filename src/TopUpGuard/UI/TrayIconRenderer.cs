@@ -4,20 +4,21 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Policy;
 
 namespace TopUpGuard.UI
 {
     public static class TrayIconRenderer
     {
-        public static Color AccentFor(BatterySnapshot snapshot, PolicyState state, DateTimeOffset nowUtc)
+        public static Color AccentFor(ChargeSnapshot snapshot, PolicyState state, DateTimeOffset nowUtc)
         {
             if (state != null && state.TemporarySession != null)
             {
                 return Color.DarkOrange;
             }
 
-            var mode = snapshot != null ? snapshot.Mode : ChargeMode.Unknown;
+            var mode = UiText.LegacyModeOf(snapshot);
             switch (mode)
             {
                 case ChargeMode.Conservation: return Color.SeaGreen;

@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Policy;
 using TopUpGuard.UI;
 using Xunit;
@@ -13,11 +14,12 @@ namespace TopUpGuard.Tests
         [Fact]
         public void Build_ConservationMode_ComputesHeroMetricsAndTones()
         {
-            var vm = DashboardViewModelBuilder.Build(BaseInputs(new BatterySnapshot
+            var vm = DashboardViewModelBuilder.Build(BaseInputs(new ChargeSnapshot
             {
-                Mode = ChargeMode.Conservation,
+                CurrentTarget = ModeTarget("Storage"),
+                ActiveOptionId = "Storage",
                 IsAcOnline = true,
-                ChargeState = BatteryChargeStatusState.NoActivity,
+                IsChargingNow = false,
                 Percent = 76,
                 DesignCapacityMWh = 85000,
                 FullChargeCapacityMWh = 75980,
@@ -56,7 +58,7 @@ namespace TopUpGuard.Tests
                     RestoreOnUnplug = true
                 }
             };
-            var snap = new BatterySnapshot { Mode = ChargeMode.Normal, IsAcOnline = true, Percent = 92 };
+            var snap = new ChargeSnapshot { CurrentTarget = ModeTarget("Normal"), ActiveOptionId = "Normal", IsAcOnline = true, IsChargingNow = true, Percent = 92 };
             var vm = DashboardViewModelBuilder.Build(BaseInputs(snap, state));
 
             Assert.Equal(AccentTone.Cyan, vm.Accent);
@@ -74,7 +76,7 @@ namespace TopUpGuard.Tests
         [Fact]
         public void Build_ManualBusy_DisablesCtaAndSettingsWithBusyText()
         {
-            var input = BaseInputs(new BatterySnapshot { Mode = ChargeMode.Conservation, Percent = 80 }, new PolicyState());
+            var input = BaseInputs(new ChargeSnapshot { CurrentTarget = ModeTarget("Storage"), IsAcOnline = true, IsChargingNow = false, Percent = 80 }, new PolicyState());
             input.IsManualBusy = true;
             var vm = DashboardViewModelBuilder.Build(input);
 
@@ -86,7 +88,7 @@ namespace TopUpGuard.Tests
         [Fact]
         public void Build_Cooldown_ShowsAmberCooldownStatus()
         {
-            var input = BaseInputs(new BatterySnapshot { Mode = ChargeMode.Normal, Percent = 80 }, new PolicyState());
+            var input = BaseInputs(new ChargeSnapshot { CurrentTarget = ModeTarget("Normal"), IsAcOnline = true, Percent = 80 }, new PolicyState());
             input.IsInCooldown = true;
             input.LastError = "firmware timeout";
             var vm = DashboardViewModelBuilder.Build(input);
@@ -98,7 +100,7 @@ namespace TopUpGuard.Tests
         [Fact]
         public void Build_SuccessNotice_ShowsGreenPersistentNotice()
         {
-            var input = BaseInputs(new BatterySnapshot { Mode = ChargeMode.Conservation, Percent = 80 }, new PolicyState { ThemeName = "light" });
+            var input = BaseInputs(new ChargeSnapshot { CurrentTarget = ModeTarget("Storage"), IsAcOnline = true, Percent = 80 }, new PolicyState { ThemeName = "light" });
             input.StatusNotice = "已切换：日常养护";
             var vm = DashboardViewModelBuilder.Build(input);
 
@@ -110,7 +112,7 @@ namespace TopUpGuard.Tests
         [Fact]
         public void ViewModel_ValueEquality_DrivesNoOpRepaintSuppression()
         {
-            var input = BaseInputs(new BatterySnapshot { Mode = ChargeMode.Conservation, Percent = 76 }, new PolicyState());
+            var input = BaseInputs(new ChargeSnapshot { CurrentTarget = ModeTarget("Storage"), IsAcOnline = true, Percent = 76 }, new PolicyState());
             var vm1 = DashboardViewModelBuilder.Build(input);
             var vm2 = DashboardViewModelBuilder.Build(input);
             Assert.Equal(vm1, vm2);
@@ -121,7 +123,12 @@ namespace TopUpGuard.Tests
             Assert.False(vm1.Equals(null));
         }
 
-        private static DashboardInputs BaseInputs(BatterySnapshot snap, PolicyState state)
+        private static ProtectionTarget ModeTarget(string id)
+        {
+            return new ProtectionTarget { Kind = "mode", OptionId = id };
+        }
+
+        private static DashboardInputs BaseInputs(ChargeSnapshot snap, PolicyState state)
         {
             return new DashboardInputs
             {

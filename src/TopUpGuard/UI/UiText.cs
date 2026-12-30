@@ -3,12 +3,27 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Policy;
 
 namespace TopUpGuard.UI
 {
     public static class UiText
     {
+        public static ChargeMode LegacyModeOf(ChargeSnapshot snapshot)
+        {
+            if (snapshot == null) return ChargeMode.Unknown;
+            var id = snapshot.CurrentTarget != null ? snapshot.CurrentTarget.OptionId : snapshot.ActiveOptionId;
+            if (id != null)
+            {
+                if (string.Equals(id, "Storage", StringComparison.OrdinalIgnoreCase)) return ChargeMode.Conservation;
+                if (string.Equals(id, "Normal", StringComparison.OrdinalIgnoreCase)) return ChargeMode.Normal;
+                if (string.Equals(id, "Quick", StringComparison.OrdinalIgnoreCase)) return ChargeMode.RapidCharge;
+            }
+            if (snapshot.CurrentTarget != null) return ChargeMode.Normal;
+            return ChargeMode.Unknown;
+        }
+
         public static string ModeDisplayName(ChargeMode mode)
         {
             switch (mode)
@@ -62,9 +77,9 @@ namespace TopUpGuard.UI
             return string.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}:{2:00}", hours, remaining.Minutes, remaining.Seconds);
         }
 
-        public static string FormatTrayTooltip(BatterySnapshot snapshot, PolicyState state, DateTimeOffset nowUtc)
+        public static string FormatTrayTooltip(ChargeSnapshot snapshot, PolicyState state, DateTimeOffset nowUtc)
         {
-            snapshot = snapshot ?? new BatterySnapshot();
+            snapshot = snapshot ?? new ChargeSnapshot();
             state = state ?? new PolicyState();
             var percent = snapshot.Percent.HasValue ? snapshot.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
 
@@ -77,24 +92,25 @@ namespace TopUpGuard.UI
             }
             else
             {
-                text = "电池养护 " + percent + "% · " + ModeDisplayName(snapshot.Mode);
+                text = "电池养护 " + percent + "% · " + ModeDisplayName(LegacyModeOf(snapshot));
             }
 
             return text.Length <= 63 ? text : text.Substring(0, 63);
         }
 
-        public static string FormatStatusSummary(BatterySnapshot snapshot, PolicyState state, DateTimeOffset nowUtc)
+        public static string FormatStatusSummary(ChargeSnapshot snapshot, PolicyState state, DateTimeOffset nowUtc)
         {
-            snapshot = snapshot ?? new BatterySnapshot();
+            snapshot = snapshot ?? new ChargeSnapshot();
             state = state ?? new PolicyState();
+            var mode = LegacyModeOf(snapshot);
 
             var percent = snapshot.Percent.HasValue ? snapshot.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
             string power;
-            if (!snapshot.IsAcOnline)
+            if (snapshot.IsAcOnline != true)
             {
                 power = "电池供电";
             }
-            else if (snapshot.ChargeState == BatteryChargeStatusState.Charging)
+            else if (snapshot.IsChargingNow == true)
             {
                 power = "电源已接通，充电中";
             }
@@ -104,7 +120,7 @@ namespace TopUpGuard.UI
             }
 
             var session = state.TemporarySession;
-            var modeLine = "当前模式：" + ModeDisplayName(snapshot.Mode);
+            var modeLine = "当前模式：" + ModeDisplayName(mode);
             if (session != null)
             {
                 modeLine += "（临时充满剩余 " + FormatDuration(session.DeadlineUtc - nowUtc) + "）";
@@ -134,15 +150,15 @@ namespace TopUpGuard.UI
             {
                 protection = "临时充满结束后自动恢复为：" + ModeDisplayName(state.DefaultMode);
             }
-            else if (snapshot.Mode == ChargeMode.Conservation)
+            else if (mode == ChargeMode.Conservation)
             {
                 protection = "电池保护已启用（日常养护，固件区间约 75%–80%）";
             }
-            else if (snapshot.Mode == ChargeMode.Normal)
+            else if (mode == ChargeMode.Normal)
             {
                 protection = "当前为常满充，电池保护未启用";
             }
-            else if (snapshot.Mode == ChargeMode.RapidCharge)
+            else if (mode == ChargeMode.RapidCharge)
             {
                 protection = "当前为智能快充（目标 100%），电池保护未启用";
             }

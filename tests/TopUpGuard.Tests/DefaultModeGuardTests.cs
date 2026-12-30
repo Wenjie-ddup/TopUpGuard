@@ -3,68 +3,40 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Diagnostics;
+using TopUpGuard.Localization;
 using TopUpGuard.Policy;
 using TopUpGuard.Service;
+using TopUpGuard.Tests.Fakes;
 using TopUpGuard.UI;
 using Microsoft.Win32;
 using Xunit;
 
 namespace TopUpGuard.Tests
 {
-    public sealed class DefaultModeGuardTests
+    public sealed class DefaultModeGuardTests : IDisposable
     {
         private static readonly DateTimeOffset NowUtc = new DateTimeOffset(2026, 12, 24, 2, 0, 0, TimeSpan.Zero);
-
-        private sealed class StubController : IBatteryModeController
-        {
-            public ChargeMode CurrentMode = ChargeMode.Conservation;
-            public int FailWritesRemaining;
-            public List<ChargeMode> Writes { get; } = new List<ChargeMode>();
-
-            public BatterySnapshot ReadSnapshot()
-            {
-                return new BatterySnapshot
-                {
-                    Mode = CurrentMode,
-                    IsAcOnline = true,
-                    Percent = 80,
-                    SupportedModes = new List<ChargeMode> { ChargeMode.Normal, ChargeMode.Conservation, ChargeMode.RapidCharge }
-                };
-            }
-
-            public void SetModeVerified(ChargeMode mode, TimeSpan timeout)
-            {
-                Writes.Add(mode);
-                if (FailWritesRemaining > 0)
-                {
-                    FailWritesRemaining--;
-                    throw new BatteryControlException("stub write failure");
-                }
-                CurrentMode = mode;
-            }
-        }
-
-        private static string NewTempFile()
-        {
-            return Path.Combine(Path.GetTempPath(), "bc-guard-tests", Guid.NewGuid().ToString("N"), "state.json");
-        }
+        private readonly List<string> _dirs = new List<string>();
 
         [Fact]
         public void RespectExternalModeChange_DefaultsToFalse_AndCloneCopiesIt()
         {
-            var state = new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation };
+            var state = new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation, DefaultProtection = ModeTarget("Storage") };
             Assert.False(state.RespectExternalModeChange);
 
             state.RespectExternalModeChange = true;
             var clone = PolicyEngine.CloneState(state);
             Assert.True(clone.RespectExternalModeChange);
+            Assert.True(clone.DefaultProtection.Equals(ModeTarget("Storage")));
         }
 
         [Fact]
         public void StateStore_PersistsRespectExternalModeChange_AndLegacyJsonDefaultsToGuard()
         {
-            var dir = Path.GetDirectoryName(NewTempFile());
+            var dir = Path.Combine(Path.GetTempPath(), "bc-guard-tests", Guid.NewGuid().ToString("N"));
+            _dirs.Add(dir);
             Directory.CreateDirectory(dir);
             var file = Path.Combine(dir, "state.json");
             new StateStore(file).Save(new PolicyState { RespectExternalModeChange = true });
@@ -77,58 +49,62 @@ namespace TopUpGuard.Tests
         }
 
         [Fact]
-        public void OnTick_GuardDefault_RestoresDefaultModeWhenExternalChangedToNormal()
+        public void OnTick_GuardDefault_RestoresDefaultProtectionWhenExternalChangedToNormal()
         {
-            var state = new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation };
-            var snap = new BatterySnapshot { Mode = ChargeMode.Normal, IsAcOnline = true, Percent = 95 };
+            var provider = Provider();
+            var state = new PolicyState { HasUserPreference = true, DefaultProtection = ModeTarget("Storage"), DefaultMode = ChargeMode.Conservation };
+            var snap = Snap(ModeTarget("Normal"), percent: 95);
 
-            var d = PolicyEngine.OnTick(state, snap, ChargeMode.Conservation, NowUtc);
+            var d = PolicyEngine.OnTick(state, snap, ModeTarget("Storage"), provider, NowUtc);
 
-            Assert.Equal(ChargeMode.Conservation, d.TargetMode);
+            Assert.True(ModeTarget("Storage").Equals(d.Target));
             Assert.Equal("protect-default-restore", d.Reason);
-            Assert.Equal(ChargeMode.Conservation, state.DefaultMode);
+            Assert.True(ModeTarget("Storage").Equals(state.DefaultProtection));
             Assert.Null(state.TemporarySession);
         }
 
         [Fact]
         public void OnTick_GuardDefault_AlsoRestoresWhenLastExpectedMatchesExternalNormal()
         {
-            // Covers post-failure state where _lastExpectedMode was synced to external Normal
-            var state = new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation };
-            var snap = new BatterySnapshot { Mode = ChargeMode.Normal, IsAcOnline = true, Percent = 95 };
+            var provider = Provider();
+            var state = new PolicyState { HasUserPreference = true, DefaultProtection = ModeTarget("Storage") };
+            var snap = Snap(ModeTarget("Normal"), percent: 95);
 
-            var d = PolicyEngine.OnTick(state, snap, ChargeMode.Normal, NowUtc);
+            var d = PolicyEngine.OnTick(state, snap, ModeTarget("Normal"), provider, NowUtc);
 
-            Assert.Equal(ChargeMode.Conservation, d.TargetMode);
+            Assert.True(ModeTarget("Storage").Equals(d.Target));
             Assert.Equal("protect-default-restore", d.Reason);
-            Assert.Equal(ChargeMode.Conservation, state.DefaultMode);
+            Assert.True(ModeTarget("Storage").Equals(state.DefaultProtection));
         }
 
         [Fact]
         public void OnTick_RespectExternalEnabled_KeepsLegacyAdoptBehavior()
         {
-            var state = new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation, RespectExternalModeChange = true };
-            var snap = new BatterySnapshot { Mode = ChargeMode.Normal, IsAcOnline = true, Percent = 95 };
+            var provider = Provider();
+            var state = new PolicyState { HasUserPreference = true, DefaultProtection = ModeTarget("Storage"), DefaultMode = ChargeMode.Conservation, RespectExternalModeChange = true };
+            var snap = Snap(ModeTarget("Normal"), percent: 95);
 
-            var d = PolicyEngine.OnTick(state, snap, ChargeMode.Conservation, NowUtc);
+            var d = PolicyEngine.OnTick(state, snap, ModeTarget("Storage"), provider, NowUtc);
 
-            Assert.Null(d.TargetMode);
+            Assert.Null(d.Target);
             Assert.Equal("external-change", d.Reason);
+            Assert.True(ModeTarget("Normal").Equals(state.DefaultProtection));
             Assert.Equal(ChargeMode.Normal, state.DefaultMode);
         }
 
         [Fact]
         public void OnTick_GuardDefault_DuringSession_DoesNotCancelSessionOrOverwriteDefault()
         {
-            var state = new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation };
-            PolicyEngine.OnStartTopUp(state, TimeSpan.FromHours(1), true, true, new BatterySnapshot { Mode = ChargeMode.Conservation }, NowUtc);
-            var externalSnap = new BatterySnapshot { Mode = ChargeMode.Conservation, IsAcOnline = true, Percent = 80 };
+            var provider = Provider();
+            var state = new PolicyState { HasUserPreference = true, DefaultProtection = ModeTarget("Storage"), DefaultMode = ChargeMode.Conservation };
+            PolicyEngine.OnStartTopUp(state, TimeSpan.FromHours(1), true, true, Snap(ModeTarget("Storage")), provider, NowUtc);
+            var externalSnap = Snap(ModeTarget("Storage"), percent: 80);
 
-            var d = PolicyEngine.OnTick(state, externalSnap, ChargeMode.Normal, NowUtc);
+            var d = PolicyEngine.OnTick(state, externalSnap, ModeTarget("Normal"), provider, NowUtc);
 
             Assert.NotNull(state.TemporarySession);
-            Assert.Equal(ChargeMode.Conservation, state.DefaultMode);
-            Assert.Equal(ChargeMode.Normal, d.TargetMode);
+            Assert.True(ModeTarget("Storage").Equals(state.DefaultProtection));
+            Assert.True(ModeTarget("Normal").Equals(d.Target));
             Assert.Equal("topup-keep", d.Reason);
         }
 
@@ -136,22 +112,26 @@ namespace TopUpGuard.Tests
         public async Task Coordinator_Tick_GuardDefault_WritesDefaultBackAndKeepsSavedDefaultAndNotice()
         {
             var file = NewTempFile();
-            Directory.CreateDirectory(Path.GetDirectoryName(file));
-            new StateStore(file).Save(new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation });
-            var stub = new StubController { CurrentMode = ChargeMode.Conservation };
-            var c = new BatteryCoordinator(stub, new StateStore(file), new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs")));
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            });
+            var fake = Provider(current: ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
-            stub.CurrentMode = ChargeMode.Normal; // external switch behind coordinator's back
+            fake.Snapshot.CurrentTarget = ModeTarget("Normal");
             await c.TickAsync();
 
-            Assert.Equal(ChargeMode.Conservation, stub.CurrentMode);
-            Assert.Equal(ChargeMode.Conservation, c.LastSnapshot.Mode);
-            Assert.Equal(ChargeMode.Conservation, c.State.DefaultMode);
+            Assert.True(ModeTarget("Storage").Equals(fake.Snapshot.CurrentTarget));
+            Assert.True(ModeTarget("Storage").Equals(c.LastSnapshot.CurrentTarget));
+            Assert.True(ModeTarget("Storage").Equals(c.State.DefaultProtection));
             Assert.Equal("protect-default-restore", c.LastDecision.Reason);
-            Assert.Equal(ChargeMode.Conservation, new StateStore(file).Load().DefaultMode);
-            Assert.Contains("日常养护", c.StatusNotice);
-            Assert.Equal("protect-default-restore", c.LastDecision.Reason);
+            Assert.True(ModeTarget("Storage").Equals(new StateStore(file).Load().DefaultProtection));
+            Assert.Equal(c.Localizer.T("StatusProtectDefaultRestored"), c.StatusNotice);
+            Assert.Contains("日常保护", c.StatusNotice);
             Assert.Null(c.LastError);
         }
 
@@ -159,22 +139,26 @@ namespace TopUpGuard.Tests
         public async Task Coordinator_GuardRestore_FailureEntersCooldownAndDoesNotLoopEveryTick()
         {
             var file = NewTempFile();
-            Directory.CreateDirectory(Path.GetDirectoryName(file));
-            new StateStore(file).Save(new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation });
-            var stub = new StubController { CurrentMode = ChargeMode.Conservation };
-            var c = new BatteryCoordinator(stub, new StateStore(file), new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs")));
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            });
+            var fake = Provider(current: ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
-            stub.CurrentMode = ChargeMode.Normal;
-            stub.FailWritesRemaining = 1;
+            fake.Snapshot.CurrentTarget = ModeTarget("Normal");
+            fake.FailAppliesRemaining = 1;
             await c.TickAsync();
             Assert.True(c.IsInCooldown);
             Assert.NotNull(c.LastError);
 
-            stub.FailWritesRemaining = 0;
+            fake.ApplyException = null;
             await c.TickAsync();
-            Assert.Single(stub.Writes);
-            Assert.Equal(ChargeMode.Normal, stub.CurrentMode);
+            Assert.Single(fake.AppliedTargets);
+            Assert.True(ModeTarget("Normal").Equals(fake.Snapshot.CurrentTarget));
             Assert.Equal("cooldown-skip", c.LastDecision.Reason);
         }
 
@@ -182,10 +166,14 @@ namespace TopUpGuard.Tests
         public async Task Coordinator_UpdateRespectExternalModeAsync_PersistsAndAllowsLegacyAdopt()
         {
             var file = NewTempFile();
-            Directory.CreateDirectory(Path.GetDirectoryName(file));
-            new StateStore(file).Save(new PolicyState { HasUserPreference = true, DefaultMode = ChargeMode.Conservation });
-            var stub = new StubController { CurrentMode = ChargeMode.Conservation };
-            var c = new BatteryCoordinator(stub, new StateStore(file), new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs")));
+            new StateStore(file).Save(new PolicyState
+            {
+                HasUserPreference = true,
+                DefaultProtection = ModeTarget("Storage"),
+                DefaultMode = ChargeMode.Conservation
+            });
+            var fake = Provider(current: ModeTarget("Storage"));
+            var c = NewCoordinator(fake, file);
 
             await c.InitializeAsync();
             var ok = await c.UpdateRespectExternalModeAsync(true);
@@ -193,10 +181,69 @@ namespace TopUpGuard.Tests
             Assert.True(c.State.RespectExternalModeChange);
             Assert.True(new StateStore(file).Load().RespectExternalModeChange);
 
-            stub.CurrentMode = ChargeMode.Normal;
+            fake.Snapshot.CurrentTarget = ModeTarget("Normal");
             await c.TickAsync();
             Assert.Equal("external-change", c.LastDecision.Reason);
-            Assert.Equal(ChargeMode.Normal, c.State.DefaultMode);
+            Assert.True(ModeTarget("Normal").Equals(c.State.DefaultProtection));
+        }
+
+        [Fact]
+        public async Task DefaultProtection_NullFromFreshStoreLoad_IsHandledAndReconciled()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "bc-guard-tests", Guid.NewGuid().ToString("N"));
+            _dirs.Add(dir);
+            var file = Path.Combine(dir, "state.json");
+
+            var fresh = new StateStore(file).Load();
+            Assert.Null(fresh.DefaultProtection);
+            Assert.False(File.Exists(file));
+
+            var provider = Provider(current: ModeTarget("Storage"));
+            var c = NewCoordinator(provider, file);
+            await c.InitializeAsync();
+
+            Assert.NotNull(c.State.DefaultProtection);
+            Assert.True(c.State.DefaultProtection.Equals(ModeTarget("Storage")));
+            Assert.True(c.State.HasUserPreference);
+            Assert.Null(c.State.TemporarySession);
+            Assert.Empty(provider.AppliedTargets);
+            Assert.True(File.Exists(file));
+            Assert.NotNull(new StateStore(file).Load().DefaultProtection);
+            Assert.True(c.State.DefaultProtection.Equals(c.LastSnapshot.CurrentTarget));
+
+            var existingState = new PolicyState { HasUserPreference = true, DefaultProtection = null };
+            var startDecision = PolicyEngine.OnStartup(existingState, Snap(ModeTarget("Normal")), provider, NowUtc);
+            Assert.NotNull(existingState.DefaultProtection);
+            Assert.True(existingState.DefaultProtection.Equals(provider.RecommendedTarget));
+            Assert.True(startDecision.Target.Equals(provider.RecommendedTarget));
+
+            var tickState = new PolicyState { HasUserPreference = true, DefaultProtection = null };
+            var tickDecision = PolicyEngine.OnTick(tickState, Snap(ModeTarget("Storage")), ModeTarget("Storage"), provider, NowUtc);
+            Assert.NotNull(tickState.DefaultProtection);
+            Assert.True(tickState.DefaultProtection.Equals(ModeTarget("Storage")));
+            Assert.Null(tickDecision.Target);
+        }
+
+        [Fact]
+        public async Task DefaultProtection_NullFromCorruptStoreBackup_IsHandledWithoutCrash()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "bc-guard-tests", Guid.NewGuid().ToString("N"));
+            _dirs.Add(dir);
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, "state.json");
+            File.WriteAllText(file, "{\"Version\":1,\"HasUserPreference\":");
+
+            var loaded = new StateStore(file).Load();
+            Assert.Null(loaded.DefaultProtection);
+            Assert.Single(Directory.GetFiles(dir, "state.json.corrupt-*.bak"));
+
+            var provider = Provider(current: ModeTarget("Storage"));
+            var c = NewCoordinator(provider, file);
+            await c.InitializeAsync();
+
+            Assert.NotNull(c.State.DefaultProtection);
+            Assert.True(c.State.HasUserPreference);
+            Assert.Empty(provider.AppliedTargets);
         }
 
         [Fact]
@@ -209,6 +256,67 @@ namespace TopUpGuard.Tests
             Assert.True(MainForm.ShouldTickOnPowerBroadcast(0x8013));
             Assert.True(MainForm.ShouldTickOnPowerBroadcast(0x000A));
             Assert.False(MainForm.ShouldTickOnPowerBroadcast(0x0004));
+        }
+
+        public void Dispose()
+        {
+            foreach (var dir in _dirs)
+            {
+                try
+                {
+                    if (Directory.Exists(dir))
+                    {
+                        Directory.Delete(dir, true);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private static FakeProvider Provider(ProtectionTarget current = null)
+        {
+            var p = new FakeProvider
+            {
+                VendorKey = "lenovo",
+                RecommendedTarget = ModeTarget("Storage"),
+                FullTarget = ModeTarget("Normal"),
+                Snapshot = new ChargeSnapshot
+                {
+                    CurrentTarget = (current ?? ModeTarget("Storage")).Clone(),
+                    IsAcOnline = true,
+                    Percent = 80
+                }
+            };
+            return p;
+        }
+
+        private static BatteryCoordinator NewCoordinator(FakeProvider fake, string file)
+        {
+            return new BatteryCoordinator(
+                fake,
+                new StateStore(file),
+                new AppLogger(Path.Combine(Path.GetDirectoryName(file), "logs")),
+                localizer: new Localizer("zh-CN"));
+        }
+
+        private static ProtectionTarget ModeTarget(string id)
+        {
+            return new ProtectionTarget { Kind = "mode", OptionId = id };
+        }
+
+        private static ChargeSnapshot Snap(ProtectionTarget current, int? percent = 50)
+        {
+            return new ChargeSnapshot { CurrentTarget = current?.Clone(), IsAcOnline = true, Percent = percent };
+        }
+
+        private string NewTempFile()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "bc-guard-tests", Guid.NewGuid().ToString("N"));
+            _dirs.Add(dir);
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, "state.json");
         }
     }
 }

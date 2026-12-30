@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Drawing;
 using TopUpGuard.Battery;
+using TopUpGuard.Control;
 using TopUpGuard.Policy;
 using Xunit;
 
@@ -45,14 +46,14 @@ namespace TopUpGuard.Tests
                     DeadlineUtc = now.AddHours(2).AddMinutes(-1)
                 }
             };
-            var snapshot = new BatterySnapshot { Mode = ChargeMode.Normal, Percent = 95 };
+            var snapshot = new ChargeSnapshot { CurrentTarget = ModeTarget("Normal"), IsAcOnline = true, Percent = 95 };
             var tip = TopUpGuard.UI.UiText.FormatTrayTooltip(snapshot, state, now);
             Assert.True(tip.Length <= 63, "tooltip length was " + tip.Length);
             Assert.Contains("临时充满", tip);
             Assert.Contains("01:59", tip);
 
             var idleState = new PolicyState();
-            var idleSnapshot = new BatterySnapshot { Mode = ChargeMode.Conservation, Percent = null };
+            var idleSnapshot = new ChargeSnapshot { CurrentTarget = ModeTarget("Storage"), IsAcOnline = true, Percent = null };
             var idleTip = TopUpGuard.UI.UiText.FormatTrayTooltip(idleSnapshot, idleState, now);
             Assert.Contains("--", idleTip);
             Assert.True(idleTip.Length <= 63);
@@ -62,7 +63,7 @@ namespace TopUpGuard.Tests
         public void FormatStatusSummary_ShowsHealthRatioAndProtectionHint()
         {
             var now = new DateTimeOffset(2026, 12, 22, 4, 0, 0, TimeSpan.Zero);
-            var snapshot = new BatterySnapshot
+            var snapshot = new ChargeSnapshot
             {
                 DesignCapacityMWh = 85000,
                 FullChargeCapacityMWh = 75980,
@@ -70,7 +71,8 @@ namespace TopUpGuard.Tests
                 TemperatureC = 26,
                 Percent = 90,
                 IsAcOnline = true,
-                Mode = ChargeMode.Conservation
+                IsChargingNow = true,
+                CurrentTarget = ModeTarget("Storage")
             };
             var state = new PolicyState();
 
@@ -78,7 +80,7 @@ namespace TopUpGuard.Tests
             Assert.Contains("89.4%", summary);
             Assert.Contains("日常养护", summary);
 
-            snapshot.Mode = ChargeMode.Normal;
+            snapshot.CurrentTarget = ModeTarget("Normal");
             var fullSummary = TopUpGuard.UI.UiText.FormatStatusSummary(snapshot, state, now);
             Assert.Contains("电池保护未启用", fullSummary);
         }
@@ -91,13 +93,18 @@ namespace TopUpGuard.Tests
             {
                 TemporarySession = new TemporaryTopUpSession { StartedUtc = now, DeadlineUtc = now.AddHours(1) }
             };
-            Assert.Equal(Color.DarkOrange, TopUpGuard.UI.TrayIconRenderer.AccentFor(new BatterySnapshot { Mode = ChargeMode.Conservation }, sessionState, now));
+            Assert.Equal(Color.DarkOrange, TopUpGuard.UI.TrayIconRenderer.AccentFor(new ChargeSnapshot { CurrentTarget = ModeTarget("Storage") }, sessionState, now));
 
             var idleState = new PolicyState();
-            Assert.Equal(Color.SeaGreen, TopUpGuard.UI.TrayIconRenderer.AccentFor(new BatterySnapshot { Mode = ChargeMode.Conservation }, idleState, now));
-            Assert.Equal(Color.DodgerBlue, TopUpGuard.UI.TrayIconRenderer.AccentFor(new BatterySnapshot { Mode = ChargeMode.RapidCharge }, idleState, now));
-            Assert.Equal(Color.Goldenrod, TopUpGuard.UI.TrayIconRenderer.AccentFor(new BatterySnapshot { Mode = ChargeMode.Normal }, idleState, now));
-            Assert.Equal(Color.Gray, TopUpGuard.UI.TrayIconRenderer.AccentFor(new BatterySnapshot { Mode = ChargeMode.Unknown }, idleState, now));
+            Assert.Equal(Color.SeaGreen, TopUpGuard.UI.TrayIconRenderer.AccentFor(new ChargeSnapshot { CurrentTarget = ModeTarget("Storage") }, idleState, now));
+            Assert.Equal(Color.DodgerBlue, TopUpGuard.UI.TrayIconRenderer.AccentFor(new ChargeSnapshot { CurrentTarget = ModeTarget("Quick") }, idleState, now));
+            Assert.Equal(Color.Goldenrod, TopUpGuard.UI.TrayIconRenderer.AccentFor(new ChargeSnapshot { CurrentTarget = ModeTarget("Normal") }, idleState, now));
+            Assert.Equal(Color.Gray, TopUpGuard.UI.TrayIconRenderer.AccentFor(new ChargeSnapshot { CurrentTarget = null }, idleState, now));
+        }
+
+        private static ProtectionTarget ModeTarget(string id)
+        {
+            return new ProtectionTarget { Kind = "mode", OptionId = id };
         }
     }
 }

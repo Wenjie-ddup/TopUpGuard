@@ -86,20 +86,22 @@ namespace TopUpGuard
                 Application.ThreadException += (s, e) => logger.Error("UI thread exception", e.Exception);
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => logger.Error("Unhandled exception", e.ExceptionObject as Exception);
 
-                VantageBatteryController controller;
+                var localizer = new TopUpGuard.Localization.Localizer("auto");
+                TopUpGuard.Control.IChargeControlProvider provider;
                 try
                 {
-                    controller = new VantageBatteryController();
+                    provider = TopUpGuard.Control.ProviderRegistry.Select(
+                        new TopUpGuard.Control.SystemManagementWmiGateway(),
+                        localizer);
                 }
                 catch (Exception ex)
                 {
-                    logger.Error("Failed to initialize Vantage controller", ex);
-                    MessageBox.Show("未能初始化联想电池管理组件：\n" + ex.Message, "电池养护", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return 1;
+                    logger.Error("ProviderRegistry.Select failed; using fallback provider", ex);
+                    provider = new TopUpGuard.Providers.Fallback.FallbackChargeProvider();
                 }
 
                 var store = new StateStore();
-                var coordinator = new BatteryCoordinator(controller, store, logger);
+                var coordinator = new BatteryCoordinator(provider, store, logger, localizer);
                 var firstRun = !File.Exists(store.FilePath);
 
                 using (var context = new TrayApplicationContext(coordinator, showMainWindowOnStartup: (firstRun || forceShowOnStartup)))

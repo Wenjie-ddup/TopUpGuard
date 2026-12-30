@@ -31,7 +31,7 @@ namespace TopUpGuard.Policy
 
     public sealed class PolicyDecision
     {
-        public ChargeMode? TargetMode { get; set; }
+        public ProtectionTarget Target { get; set; }
         public string Reason { get; set; } = string.Empty;
         public bool StateChanged { get; set; }
     }
