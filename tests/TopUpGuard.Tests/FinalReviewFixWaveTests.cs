@@ -1103,6 +1103,89 @@ namespace TopUpGuard.Tests
             }
         }
 
+        [Fact]
+        public void CopyAndNormalizeLegacyState_PersistsDefaultProtectionAndLanguageToDiskImmediately()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var legacyDir = Path.Combine(root, "legacy");
+                Directory.CreateDirectory(legacyDir);
+                var legacyPath = Path.Combine(legacyDir, "state.json");
+                const string legacyJson = "{\"DefaultMode\":2,\"HasUserPreference\":true,\"RespectExternalModeChange\":false}";
+                File.WriteAllText(legacyPath, legacyJson);
+                var newPath = Path.Combine(root, "new", "state.json");
+
+                var copied = StateStore.CopyAndNormalizeLegacyState(newPath, legacyPath);
+
+                Assert.True(copied);
+                Assert.True(File.Exists(newPath));
+                var diskText = File.ReadAllText(newPath);
+                Assert.Contains("DefaultProtection", diskText);
+                Assert.Contains("LanguagePreference", diskText);
+                var loaded = new StateStore(newPath).Load();
+                Assert.Equal("mode", loaded.DefaultProtection.Kind);
+                Assert.Equal("Quick", loaded.DefaultProtection.OptionId);
+                Assert.Equal("auto", loaded.LanguagePreference);
+                Assert.Equal(legacyJson, File.ReadAllText(legacyPath));
+            }
+            finally
+            {
+                DeleteQuietly(root);
+            }
+        }
+
+        [Fact]
+        public void CopyAndNormalizeLegacyState_CorruptLegacyBacksUpAndWritesValidNormalizedState()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var legacyPath = Path.Combine(root, "legacy.json");
+                File.WriteAllText(legacyPath, "{\"Version\":1,\"Default");
+                var newPath = Path.Combine(root, "target", "state.json");
+
+                var copied = StateStore.CopyAndNormalizeLegacyState(newPath, legacyPath);
+
+                Assert.True(copied);
+                var loaded = new StateStore(newPath).Load();
+                Assert.NotNull(loaded.DefaultProtection);
+                Assert.Equal("Storage", loaded.DefaultProtection.OptionId);
+                Assert.Equal("auto", loaded.LanguagePreference);
+                Assert.Single(Directory.GetFiles(Path.GetDirectoryName(newPath), "state.json.corrupt-*.bak"));
+            }
+            finally
+            {
+                DeleteQuietly(root);
+            }
+        }
+
+        [Fact]
+        public void CopyAndNormalizeLegacyState_DoesNotOverwriteExistingTarget()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "TopUpGuardTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var legacyPath = Path.Combine(root, "legacy.json");
+                File.WriteAllText(legacyPath, "{\"DefaultMode\":2,\"HasUserPreference\":true}");
+                var newPath = Path.Combine(root, "state.json");
+                const string existing = "{\"Version\":1,\"DefaultMode\":0,\"HasUserPreference\":true,\"LanguagePreference\":\"en-US\"}";
+                File.WriteAllText(newPath, existing);
+
+                var copied = StateStore.CopyAndNormalizeLegacyState(newPath, legacyPath);
+
+                Assert.False(copied);
+                Assert.Equal(existing, File.ReadAllText(newPath));
+            }
+            finally
+            {
+                DeleteQuietly(root);
+            }
+        }
+
         private static void DeleteQuietly(string dir)
         {
             try

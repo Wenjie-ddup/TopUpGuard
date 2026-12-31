@@ -264,6 +264,20 @@ namespace TopUpGuard.Policy
             }
         }
 
+        public static bool CopyAndNormalizeLegacyState(string newFilePath, string legacyFilePath = null)
+        {
+            if (!CopyLegacyStateIfNeeded(newFilePath, legacyFilePath)) return false;
+            try
+            {
+                var store = new StateStore(newFilePath);
+                store.Save(store.Load());
+            }
+            catch
+            {
+            }
+            return true;
+        }
+
         private void BackupCorruptFile()
         {
             try

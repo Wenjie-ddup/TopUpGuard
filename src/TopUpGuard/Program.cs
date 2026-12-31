@@ -162,7 +162,7 @@ namespace TopUpGuard
                 {
                     var defaultPath = new StateStore().FilePath;
                     var newExistedBefore = File.Exists(defaultPath);
-                    var copiedLegacy = StateStore.CopyLegacyStateIfNeeded(defaultPath);
+                    var copiedLegacy = StateStore.CopyAndNormalizeLegacyState(defaultPath);
                     store = new StateStore(defaultPath);
                     firstRun = !newExistedBefore && !copiedLegacy;
                 }

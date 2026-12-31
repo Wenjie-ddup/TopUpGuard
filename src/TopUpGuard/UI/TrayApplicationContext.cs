@@ -275,7 +275,14 @@ namespace TopUpGuard.UI
             }
             catch (Exception)
             {
-                return new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, ShowSignalEventName);
+                try
+                {
+                    return new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, ShowSignalEventName);
+                }
+                catch (Exception)
+                {
+                    return new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset);
+                }
             }
         }
 
