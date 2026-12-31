@@ -273,6 +273,7 @@ namespace TopUpGuard.Tests
                     RedirectStandardError = true,
                     CreateNoWindow = true
                 };
+                psi.EnvironmentVariables.Remove("PSModulePath");
 
                 int exitCode;
                 string stdOut;

@@ -90,7 +90,14 @@ try {
         [System.IO.Compression.CompressionLevel]::Optimal,
         $false)
 
-    $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $zipStream = [System.IO.File]::OpenRead($zipPath)
+        try { $hashBytes = $sha.ComputeHash($zipStream) } finally { $zipStream.Dispose() }
+    } finally {
+        $sha.Dispose()
+    }
+    $hash = ([System.BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
     $sumsPath = Join-Path $distDir "SHA256SUMS.txt"
     Set-Content -Path $sumsPath -Value "$hash  $zipName" -Encoding Ascii
 
